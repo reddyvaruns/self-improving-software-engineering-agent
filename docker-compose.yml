@@ -1,0 +1,102 @@
+name: engineering-agent
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    env_file: .env
+    environment:
+      APP_HOST: 0.0.0.0
+      APP_DATABASE_HOST: ${APP_DATABASE_HOST:-host.docker.internal}
+      APP_REDIS_HOST: ${APP_REDIS_HOST:-host.docker.internal}
+      STORAGE_ROOT: /app/storage
+      PROJECTS_DIR: /app/storage/projects
+      LOGS_DIR: /app/storage/logs
+      CHROMA_PERSIST_DIRECTORY: /app/storage/chroma
+      CHROMA_SERVER_URL: http://chromadb:8000
+      SANDBOX_IMAGE: engineering-agent-sandbox-python:0.1.0
+    volumes:
+      - app_storage:/app/storage
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=2)"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 30s
+    depends_on:
+      chromadb: { condition: service_healthy }
+    restart: unless-stopped
+    networks: [agent_private]
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "app.worker"]
+    env_file: .env
+    environment:
+      APP_DATABASE_HOST: ${APP_DATABASE_HOST:-host.docker.internal}
+      APP_REDIS_HOST: ${APP_REDIS_HOST:-host.docker.internal}
+      STORAGE_ROOT: /app/storage
+      PROJECTS_DIR: /app/storage/projects
+      LOGS_DIR: /app/storage/logs
+      CHROMA_PERSIST_DIRECTORY: /app/storage/chroma
+      CHROMA_SERVER_URL: http://chromadb:8000
+      SANDBOX_IMAGE: engineering-agent-sandbox-python:0.1.0
+    volumes:
+      - app_storage:/app/storage
+      # Only the worker gets the Docker socket required for isolated test containers.
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add:
+      - ${DOCKER_GID:-999}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      backend: { condition: service_healthy }
+      chromadb: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.worker", "--check"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+    networks: [agent_private]
+
+  chromadb:
+    image: chromadb/chroma:1.5.3
+    volumes:
+      - chroma_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v2/heartbeat', timeout=2)"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+    networks: [agent_private]
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+      args:
+        VITE_API_BASE_URL: http://localhost:${APP_PORT:-8000}/api/v1
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:80"
+    depends_on:
+      backend: { condition: service_healthy }
+    restart: unless-stopped
+    networks: [agent_private]
+
+volumes:
+  app_storage:
+  chroma_data:
+
+networks:
+  agent_private:
+    driver: bridge

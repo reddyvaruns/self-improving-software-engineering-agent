@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import re
 
@@ -34,13 +34,37 @@ def run(provider: ChatProvider, request: str, candidate_files: dict[str, str],
     prompt = (DOCUMENT_REQUEST + " Task:\n" + redact_sensitive(request)
               + "\nCandidate paths:\n" + "\n".join(sorted(candidate_files))
               + "\nRepository context:\n" + redact_sensitive(repository_summary[:8_000]))
-    try:
-        raw = provider.complete(active_prompt("documentation.system_prompt", SYSTEM_PROMPT), prompt)
-        docs = safe_files(parse_json(raw))
-        if not docs or any(not _is_document(path) for path in docs):
-            raise ValueError("Documentation agent returned no documentation files")
-    except (ProviderUnavailable, ValueError, TypeError) as exc:
-        return {"documentation": {"status": "missing", "files": [], "reason": f"Documentation update failed ({type(exc).__name__})."},
-                "_stage_status": "blocked"}
-    return {"documentation": {"status": "generated", "files": sorted(docs), "candidate_files": docs},
-            "_stage_status": "completed"}
+    last_error = ""
+    for attempt in range(2):
+        try:
+            raw = provider.complete(active_prompt("documentation.system_prompt", SYSTEM_PROMPT), prompt)
+            if not isinstance(raw, str) or not raw.strip():
+                raise ValueError("Documentation agent returned an empty response")
+            docs = safe_files(parse_json(raw))
+            if not docs or any(not _is_document(path) for path in docs):
+                raise ValueError("Documentation agent returned no valid documentation files")
+            return {"documentation": {"status": "generated", "files": sorted(docs), "candidate_files": docs},
+                    "_stage_status": "completed"}
+        except ProviderUnavailable as exc:
+            reason = f"Documentation update failed (ProviderUnavailable: {str(exc)[:200]})."
+            return {"documentation": {"status": "incomplete", "files": [], "reason": reason},
+                    "_stage_status": "blocked", "_stage_reason": reason}
+        except (ValueError, TypeError) as exc:
+            last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+            if attempt == 0:
+                prompt += (
+                    "\nYour previous response did not match the required JSON schema. "
+                    "Return ONLY one valid JSON object mapping documentation paths such as README.md or docs/README.md "
+                    "to complete Markdown contents."
+                )
+                continue
+    reason = f"Documentation generation incomplete after validation retries ({last_error})."
+    return {
+        "documentation": {
+            "status": "incomplete",
+            "files": [],
+            "reason": reason
+        },
+        "_stage_status": "blocked",
+        "_stage_reason": reason
+    }

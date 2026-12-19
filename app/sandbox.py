@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -70,7 +72,7 @@ class DockerSandbox:
             return None
 
     def health(self) -> bool:
-        result = self._docker("info", "--format", "{{.ServerVersion}}", timeout=4)
+        result = self._docker("info", "--format", "{{.ServerVersion}}", timeout=10)
         return bool(result and result.returncode == 0)
 
     def ensure_image(self, image: str | None = None) -> bool:
@@ -118,13 +120,35 @@ class DockerSandbox:
             except (OSError, ValueError) as exc:
                 return SandboxResult(False, False, None, f"Sandbox input rejected ({type(exc).__name__}).", time.monotonic() - started_at)
 
+            exec_command = command
+            req_file = self._find_requirements_file(work) if ("pytest" in command or "unittest" in command) else None
+            if req_file is not None:
+                ok, prep_error = self._prepare_python_wheels(work, req_file, image=image)
+                if not ok:
+                    return SandboxResult(
+                        True,
+                        False,
+                        1,
+                        f"Sandbox dependency preparation failed: {prep_error}"[-self.output_limit_bytes:],
+                        time.monotonic() - started_at,
+                    )
+                req_rel = shlex.quote("/workspace/" + req_file.relative_to(work).as_posix())
+                req_dir = req_file.parent.relative_to(work).as_posix()
+                cd_prefix = f"cd {shlex.quote('/workspace/' + req_dir)} && " if req_dir != "." else ""
+                exec_command = (
+                    "python -m pip install --no-index --find-links /workspace/.sandbox-wheels "
+                    f"--target /workspace/.sandbox-deps -r {req_rel} >/dev/null && "
+                    f"{cd_prefix}PYTHONPATH=/workspace/.sandbox-deps${{PYTHONPATH:+:$PYTHONPATH}} "
+                    f"PATH=/workspace/.sandbox-deps/bin:$PATH {command}"
+                )
+
             create_args = [
                 "create", "--name", container, "--network", "none", "--read-only",
                 "--pids-limit", "128", "--memory", settings.sandbox_memory,
                 "--memory-swap", settings.sandbox_memory, "--cpus", str(settings.sandbox_cpus),
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
                 "--user", "65534:65534", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=128m",
-                "--tmpfs", "/workspace:rw,nosuid,nodev,size=512m,uid=65534,gid=65534,mode=1777",
+                "--tmpfs", "/workspace:rw,exec,nosuid,nodev,size=512m,uid=65534,gid=65534,mode=1777",
                 "-e", "PYTHONDONTWRITEBYTECODE=1", "-w", "/workspace", image,
                 "/bin/sh", "-lc", "while :; do sleep 3600; done",
             ]
@@ -151,7 +175,7 @@ class DockerSandbox:
                                 ("Sandbox input transfer failed. " + copy_output)[-self.output_limit_bytes:],
                                 time.monotonic() - started_at)
                         else:
-                            exit_code, output, timed_out = self._stream_exec(container, command)
+                            exit_code, output, timed_out = self._stream_exec(container, exec_command)
                             if timed_out:
                                 self._docker("kill", container, timeout=5)
                                 result = SandboxResult(True, False, None, output + "\nSandbox timed out; container termination requested.", time.monotonic() - started_at)
@@ -168,6 +192,103 @@ class DockerSandbox:
                                                (result.output + "\nSandbox cleanup failed; operator intervention may be required.")[-self.output_limit_bytes:],
                                                time.monotonic() - started_at)
         return result
+
+    def _find_requirements_file(self, work: Path) -> Path | None:
+        """Locate requirements.txt at workspace root or inside a single top-level project directory."""
+        root_req = work / "requirements.txt"
+        if root_req.is_file():
+            return root_req
+        skip_dirs = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".sandbox-wheels", ".sandbox-deps"}
+        matches: list[Path] = []
+        try:
+            entries = sorted(work.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return None
+        for entry in entries:
+            if entry.name.startswith(".") or entry.name in skip_dirs or is_link_or_junction(entry) or not entry.is_dir():
+                continue
+            candidate = entry / "requirements.txt"
+            if candidate.is_file() and not is_link_or_junction(candidate):
+                matches.append(candidate)
+        return matches[0] if len(matches) == 1 else None
+
+    def _prepare_python_wheels(self, work: Path, req_file: Path | None = None, *, image: str | None = None) -> tuple[bool, str]:
+        """Download Linux wheels for requirements.txt on the host for offline container install."""
+        req = req_file or self._find_requirements_file(work)
+        if req is None or not req.is_file():
+            return True, ""
+        req_bytes = req.read_bytes()
+        req_hash = __import__("hashlib").sha256(req_bytes).hexdigest()[:24]
+        cache_dir = Path(getattr(settings, "storage_root", work.parent)) / "sandbox-wheels" / req_hash
+        wheels = work / ".sandbox-wheels"
+        wheels.mkdir(exist_ok=True)
+        if cache_dir.is_dir() and any(cache_dir.glob("*.whl")):
+            for whl in cache_dir.glob("*.whl"):
+                shutil.copy2(whl, wheels / whl.name)
+            return True, ""
+        timeout = max(300, self.timeout_seconds)
+        if self.command and Path(self.command[0]).name.lower().startswith("docker"):
+            # Download inside the target Linux image so PEP 508 markers (e.g. sys_platform != "win32")
+            # and platform wheels match the isolated --network none test container.
+            dl_cmd = [
+                *self.command, "run", "--rm", "-i", "--entrypoint", "/bin/sh",
+                image or self.default_image, "-lc",
+                "mkdir -p /tmp/w && cat >/tmp/req.txt && python -m pip download --no-cache-dir --prefer-binary -q -d /tmp/w -r /tmp/req.txt && tar -cf - -C /tmp/w .",
+            ]
+            try:
+                proc = subprocess.run(
+                    dl_cmd,
+                    input=req_bytes,
+                    capture_output=True,
+                    timeout=timeout,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                return False, f"wheel download error ({type(exc).__name__})"
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or b"pip download failed").decode("utf-8", errors="replace").strip()
+                return False, detail[-800:]
+            with tarfile.open(fileobj=__import__("io").BytesIO(proc.stdout), mode="r:") as archive:
+                for member in archive.getmembers():
+                    name = member.name.removeprefix("./")
+                    if member.isfile() and name and "/" not in name and "\\" not in name and not name.startswith("."):
+                        src = archive.extractfile(member)
+                        if src is not None:
+                            (wheels / name).write_bytes(src.read())
+            try:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                for whl in wheels.glob("*.whl"):
+                    shutil.copy2(whl, cache_dir / whl.name)
+            except OSError:
+                pass
+            return True, ""
+        cmd = [
+            sys.executable, "-m", "pip", "download", "--no-cache-dir",
+            "--dest", str(wheels),
+            "--python-version", "3.13",
+            "--implementation", "cp",
+            "--abi", "cp313",
+            "--platform", "manylinux2014_x86_64",
+            "--platform", "manylinux_2_17_x86_64",
+            "--platform", "manylinux_2_28_x86_64",
+            "--platform", "linux_x86_64",
+            "--only-binary=:all:",
+            "-r", str(req),
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"wheel download error ({type(exc).__name__})"
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "pip download failed").strip()
+            return False, detail[-800:]
+        return True, ""
 
     def _copy_into_container(self, source: Path, container: str) -> tuple[int | None, str, bool]:
         """Stream filtered files through the Docker API, without host bind paths.

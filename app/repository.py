@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import io
 import json
 import os
 import shutil
+import stat
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,6 +17,17 @@ from .path_safety import is_link_or_junction, is_sensitive_path, validate_relati
 
 SKIP_PARTS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache"}
 SKIP_NAMES = {".env", ".env.local", ".env.production", "id_rsa", "id_ed25519"}
+MAX_ZIP_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_ZIP_EXTRACTED_BYTES = 50 * 1024 * 1024
+MAX_ZIP_FILE_BYTES = 5 * 1024 * 1024
+MAX_ZIP_ENTRIES = 500
+MAX_ZIP_COMPRESSION_RATIO = 100
+UNSAFE_UPLOAD_EXTENSIONS = {
+    ".exe", ".dll", ".so", ".dylib", ".bin", ".msi", ".app", ".deb", ".rpm",
+    ".dmg", ".iso", ".jar", ".war", ".class", ".pyc", ".pyo", ".whl",
+    ".zip", ".tar", ".gz", ".7z", ".rar", ".docm", ".xlsm", ".pptm",
+    ".vbs", ".scr", ".com", ".pif",
+}
 
 
 def _http_error(status_code: int, detail: str):
@@ -313,3 +327,64 @@ def restore_snapshot(root: Path, snapshot: Path) -> None:
             _atomic_write_project_file(base, relative, backup.read_bytes(), snapshot.name)
         elif target.exists():
             _remove_project_file(base, relative)
+
+
+def extract_repository_zip(root: Path, archive_bytes: bytes, *, operation_key: str) -> list[str]:
+    """Validate and atomically extract a repository ZIP into root without overwriting existing files."""
+    if not archive_bytes:
+        _http_error(400, "Uploaded ZIP file is empty")
+    if len(archive_bytes) > MAX_ZIP_UPLOAD_BYTES:
+        _http_error(413, "Uploaded ZIP file exceeds size limit")
+    base = root.resolve(strict=True)
+    staged: list[tuple[str, bytes]] = []
+    seen_paths: set[str] = set()
+    total_extracted = 0
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive_bytes), "r") as archive:
+            for info in archive.infolist():
+                if stat.S_ISLNK(info.external_attr >> 16):
+                    _http_error(400, "ZIP archive contains symbolic links, which are not allowed")
+                if info.is_dir():
+                    continue
+                if len(staged) >= MAX_ZIP_ENTRIES:
+                    _http_error(413, "ZIP archive contains too many files")
+                try:
+                    parts = validate_relative_path(info.filename)
+                except ValueError:
+                    _http_error(400, f"ZIP archive contains an invalid path: {info.filename}")
+                if any(part in SKIP_PARTS or part in SKIP_NAMES for part in parts) or is_sensitive_path(parts):
+                    _http_error(400, f"ZIP archive contains a restricted path: {info.filename}")
+                relative = "/".join(parts)
+                if relative in seen_paths:
+                    _http_error(400, f"ZIP archive contains duplicate path: {relative}")
+                seen_paths.add(relative)
+                suffix = Path(parts[-1]).suffix.lower()
+                if suffix in UNSAFE_UPLOAD_EXTENSIONS:
+                    _http_error(400, f"Unsafe file type is not allowed: {relative}")
+                if info.file_size > MAX_ZIP_FILE_BYTES:
+                    _http_error(413, f"Extracted file exceeds size limit: {relative}")
+                if info.compress_size > 0 and info.file_size > 1024 * 1024 and (info.file_size / info.compress_size) > MAX_ZIP_COMPRESSION_RATIO:
+                    _http_error(413, "ZIP archive compression ratio exceeds safety limit")
+                target = project_file(base, relative)
+                if target.exists():
+                    _http_error(409, f"File already exists in repository: {relative}")
+                chunks: list[bytes] = []
+                file_bytes = 0
+                with archive.open(info, "r") as member:
+                    while True:
+                        chunk = member.read(64 * 1024)
+                        if not chunk:
+                            break
+                        file_bytes += len(chunk)
+                        total_extracted += len(chunk)
+                        if file_bytes > MAX_ZIP_FILE_BYTES or total_extracted > MAX_ZIP_EXTRACTED_BYTES:
+                            _http_error(413, "ZIP archive exceeds extracted size limit")
+                        chunks.append(chunk)
+                staged.append((relative, b"".join(chunks)))
+    except zipfile.BadZipFile:
+        _http_error(400, "Uploaded file is not a valid ZIP archive")
+    if not staged:
+        _http_error(400, "ZIP archive does not contain any extractable files")
+    for relative, content in staged:
+        _atomic_write_project_file(base, relative, content, operation_key)
+    return [relative for relative, _ in staged]

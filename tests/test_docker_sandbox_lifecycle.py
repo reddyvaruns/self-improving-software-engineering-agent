@@ -74,7 +74,7 @@ class DockerSandboxLifecycleTests(unittest.TestCase):
                        "no-new-privileges:true", "--user", "65534:65534"):
             self.assertIn(option, create)
         self.assertNotIn("--mount", create)
-        self.assertIn("/workspace:rw,nosuid,nodev,size=512m,uid=65534,gid=65534,mode=1777", create)
+        self.assertIn("/workspace:rw,exec,nosuid,nodev,size=512m,uid=65534,gid=65534,mode=1777", create)
         transfer = next(call for call in calls if call[:3] == ["exec", "-i", next(arg for arg in create if arg.startswith("agent-run-"))])
         self.assertIn("python", transfer)
         self.assertFalse(any(call and call[0] == "cp" for call in calls))
@@ -98,6 +98,56 @@ class DockerSandboxLifecycleTests(unittest.TestCase):
         calls = self.calls()
         self.assertTrue(any(call[0] == "kill" for call in calls))
         self.assertTrue(any(call[:2] == ["rm", "--force"] for call in calls))
+
+    def test_installs_requirements_txt_before_pytest_preserving_security_flags(self):
+        (self.source / "requirements.txt").write_text("fastapi==0.115.0\n", encoding="utf-8")
+        with patch.object(self.sandbox, "_prepare_python_wheels", return_value=(True, "")) as prep_mock:
+            result = self.sandbox.run(self.source, "python -m pytest -p no:cacheprovider -q")
+        self.assertTrue(result.available)
+        self.assertTrue(result.passed)
+        prep_mock.assert_called_once()
+        calls = self.calls()
+        create = next(call for call in calls if call[0] == "create")
+        self.assertIn("--network", create)
+        self.assertIn("none", create)
+        self.assertIn("--read-only", create)
+        exec_run = next(call for call in calls if call[:2] == ["exec", create[create.index("--name") + 1]])
+        shell_cmd = exec_run[-1]
+        self.assertIn("python -m pip install --no-index --find-links /workspace/.sandbox-wheels --target /workspace/.sandbox-deps -r /workspace/requirements.txt", shell_cmd)
+        self.assertIn("PYTHONPATH=/workspace/.sandbox-deps", shell_cmd)
+        self.assertTrue(shell_cmd.endswith("python -m pytest -p no:cacheprovider -q"))
+
+    def test_dependency_preparation_failure_returns_clear_error(self):
+        (self.source / "requirements.txt").write_text("nonexistent-pkg==0.0.0\n", encoding="utf-8")
+        with patch.object(self.sandbox, "_prepare_python_wheels", return_value=(False, "No matching distribution")):
+            result = self.sandbox.run(self.source, "python -m pytest")
+        self.assertTrue(result.available)
+        self.assertFalse(result.passed)
+        self.assertIn("Sandbox dependency preparation failed", result.output)
+        self.assertFalse(any(call[0] == "create" for call in self.calls()))
+
+    def test_detects_nested_project_requirements_txt_and_ignores_ambiguous_subdirs(self):
+        nested_source = self.root / "nested_repo"
+        project_dir = nested_source / "patient-registration-api"
+        (project_dir / "tests").mkdir(parents=True)
+        (nested_source / "test_example.py").write_text("assert True\n", encoding="utf-8")
+        (project_dir / "requirements.txt").write_text("fastapi==0.115.0\n", encoding="utf-8")
+        (project_dir / "tests" / "test_example.py").write_text("assert True\n", encoding="utf-8")
+        with patch.object(self.sandbox, "_prepare_python_wheels", return_value=(True, "")) as prep_mock:
+            result = self.sandbox.run(nested_source, "python -m pytest -p no:cacheprovider -q")
+        self.assertTrue(result.available)
+        self.assertTrue(result.passed)
+        prep_mock.assert_called_once()
+        calls = self.calls()
+        create = next(call for call in calls if call[0] == "create")
+        exec_run = next(call for call in calls if call[:2] == ["exec", create[create.index("--name") + 1]])
+        self.assertIn("-r /workspace/patient-registration-api/requirements.txt", exec_run[-1])
+
+        # Multiple top-level dirs with requirements.txt should not guess
+        other_dir = nested_source / "unrelated-service"
+        other_dir.mkdir()
+        (other_dir / "requirements.txt").write_text("flask==3.0.0\n", encoding="utf-8")
+        self.assertIsNone(self.sandbox._find_requirements_file(nested_source))
 
 
 if __name__ == "__main__":

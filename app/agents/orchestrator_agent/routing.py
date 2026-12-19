@@ -16,3 +16,9 @@ def after_test(state: AgentState, max_corrections: int) -> str:
     if tests.get("available") and not tests.get("passed") and state.get("correction_round", 0) < max_corrections:
         return "correct"
     return "review"
+
+
+def after_correct(state: AgentState) -> str:
+    if state.get("correction_status") == "applied":
+        return "test"
+    return "review"

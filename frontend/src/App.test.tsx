@@ -194,3 +194,39 @@ describe('project editing', () => {
     expect(screen.getByRole('form', { name: `Edit ${project.name}` })).toBeInTheDocument()
   })
 })
+
+describe('repository ZIP upload', () => {
+  it('uploads a repository ZIP from Healthcare Projects and rejects non-zip files', async () => {
+    localStorage.setItem('forge_token', 'test-token')
+    const project = { id: 'p1', name: 'Calculator acceptance', description: '', created_at: '2026-01-01T00:00:00Z' }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/health/ready')) return new Response(JSON.stringify({ status: 'ready', checks: {} }))
+      if (url.endsWith('/auth/me')) return new Response(JSON.stringify({ id: 'u1', email: 'x@example.invalid', full_name: 'Test', role: 'engineer' }))
+      if (url.endsWith('/projects')) return new Response(JSON.stringify([project]))
+      if (url.endsWith('/projects/p1/repository/upload-zip') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ uploaded_count: 2, files: ['app.py', 'README.md'] }), { status: 201 })
+      }
+      return new Response(JSON.stringify([]))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup({ applyAccept: false })
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: /healthcare projects/i }))
+    await screen.findByText('Calculator acceptance')
+
+    const input = screen.getByLabelText('Upload Repository ZIP for Calculator acceptance') as HTMLInputElement
+    const badFile = new File(['hello'], 'notes.txt', { type: 'text/plain' })
+    await user.upload(input, badFile)
+    expect(await screen.findByText('Please select a .zip archive')).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/upload-zip'))).toBe(false)
+
+    const zipFile = new File([new Uint8Array([80, 75, 5, 6])], 'repo.zip', { type: 'application/zip' })
+    await user.upload(input, zipFile)
+    expect(await screen.findByText('Uploaded 2 file(s) into “Calculator acceptance”')).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/projects/p1/repository/upload-zip'),
+      expect.objectContaining({ method: 'POST', body: zipFile }),
+    )
+  })
+})

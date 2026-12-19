@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import random
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Protocol
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -21,6 +24,27 @@ class ProviderUnavailable(RuntimeError):
         super().__init__(message)
         self.status_code = status_code
         self.retryable = retryable
+
+
+def _retry_delay(exc: HTTPError | None, attempt: int, *, max_delay: float = 30.0) -> float:
+    """Compute bounded retry delay, honoring Retry-After when present."""
+    if exc is not None and getattr(exc, "headers", None):
+        raw = exc.headers.get("Retry-After")
+        if isinstance(raw, str) and raw.strip():
+            text = raw.strip()
+            try:
+                return max(0.0, min(max_delay, float(text)))
+            except ValueError:
+                try:
+                    target = parsedate_to_datetime(text)
+                    if target.tzinfo is None:
+                        target = target.replace(tzinfo=timezone.utc)
+                    delta = (target - datetime.now(timezone.utc)).total_seconds()
+                    return max(0.0, min(max_delay, delta))
+                except (TypeError, ValueError):
+                    pass
+    base = min(8.0, 0.5 * (2 ** attempt))
+    return min(max_delay, base + random.uniform(0.0, 0.25 * base))
 
 
 class GroqChatProvider:
@@ -45,6 +69,7 @@ class GroqChatProvider:
         from .observability import record_model_call
         transient_statuses = {408, 429, 500, 502, 503, 504}
         attempts = self._max_retries + 1
+        deadline = time.monotonic() + max(float(self._timeout), 5.0)
         for attempt in range(attempts):
             started = time.monotonic()
             try:
@@ -81,22 +106,28 @@ class GroqChatProvider:
                 retryable = exc.code in transient_statuses
                 record_model_call(self.name, self._model, operation, False,
                                   int((time.monotonic() - started) * 1000), f"HTTP_{exc.code}")
+                delay = _retry_delay(exc, attempt) if retryable and attempt + 1 < attempts else None
                 # Never log the response body: providers may reflect prompt or account data.
                 try:
                     exc.close()
                 except OSError:
                     pass
-                if retryable and attempt + 1 < attempts:
-                    self._sleep(min(1.0, 0.2 * (2 ** attempt)))
+                if delay is not None and (time.monotonic() + delay) < deadline:
+                    self._sleep(delay)
                     continue
+                if exc.code == 429:
+                    raise ProviderUnavailable("Groq rate limit exceeded (HTTP 429)",
+                                              status_code=429, retryable=True) from None
                 raise ProviderUnavailable(f"Groq request failed with HTTP {exc.code}",
                                           status_code=exc.code, retryable=retryable) from None
             except (URLError, TimeoutError, OSError) as exc:
                 record_model_call(self.name, self._model, operation, False,
                                   int((time.monotonic() - started) * 1000), type(exc).__name__)
                 if attempt + 1 < attempts:
-                    self._sleep(min(1.0, 0.2 * (2 ** attempt)))
-                    continue
+                    delay = _retry_delay(None, attempt)
+                    if (time.monotonic() + delay) < deadline:
+                        self._sleep(delay)
+                        continue
                 raise ProviderUnavailable(f"Groq connection failed ({type(exc).__name__})", retryable=True) from None
             except (json.JSONDecodeError, UnicodeDecodeError, KeyError, TypeError) as exc:
                 record_model_call(self.name, self._model, operation, False,

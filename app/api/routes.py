@@ -25,7 +25,15 @@ from ..models import (AgentEvent, AgentIncident, AgentSession, ApprovalDecision 
                       AuditLog, CodeVersion, EngineeringReport, HealthcareAppointment,
                       HealthcareDoctor, HealthcarePatient, ModelCall, PerformanceEvaluation,
                       Project, ProjectFileMetadata, RevokedToken, Task, TestRun, User)
-from ..repository import apply_approved_files, list_files, project_file, read_file, restore_snapshot
+from ..repository import (
+    MAX_ZIP_UPLOAD_BYTES,
+    apply_approved_files,
+    extract_repository_zip,
+    list_files,
+    project_file,
+    read_file,
+    restore_snapshot,
+)
 from ..redaction import contains_sensitive_value, redact_sensitive
 from ..schemas import (ApprovalDecision, AppointmentCreate, DoctorCreate, Login,
                        PatientCreate, ProjectCreate, ProjectResponse, Registration,
@@ -305,6 +313,38 @@ def repository_files(project_id: str, db: Session = Depends(get_db), user: User 
 def repository_file(project_id: str, path: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
     project = _project(db, project_id, user)
     return {"path": path, "content": read_file(Path(project.root_path), path)}
+
+
+@router.post("/projects/{project_id}/repository/upload-zip", status_code=201)
+async def upload_repository_zip(project_id: str, request: Request, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    project = _project(db, project_id, user)
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_ZIP_UPLOAD_BYTES:
+                raise HTTPException(413, "Uploaded ZIP file exceeds size limit")
+        except ValueError:
+            raise HTTPException(400, "Invalid Content-Length header") from None
+    buffer = bytearray()
+    async for chunk in request.stream():
+        buffer.extend(chunk)
+        if len(buffer) > MAX_ZIP_UPLOAD_BYTES:
+            raise HTTPException(413, "Uploaded ZIP file exceeds size limit")
+    root = Path(project.root_path)
+    added = extract_repository_zip(root, bytes(buffer), operation_key=str(uuid.uuid4())[:12])
+    existing = {row.path: row for row in db.scalars(select(ProjectFileMetadata).where(ProjectFileMetadata.project_id == project.id))}
+    for relative in added:
+        target = project_file(root, relative)
+        size = target.stat().st_size
+        digest = _sha256_file(target)
+        entry = existing.get(relative)
+        if entry is None:
+            db.add(ProjectFileMetadata(project_id=project.id, path=relative, size_bytes=size, sha256=digest))
+        else:
+            entry.size_bytes, entry.sha256 = size, digest
+    _audit(db, user, "repository_zip_uploaded", "project", project.id, details={"file_count": len(added)})
+    db.commit()
+    return {"uploaded_count": len(added), "files": added}
 
 
 @router.get("/projects/{project_id}/tasks", response_model=list[TaskResponse])

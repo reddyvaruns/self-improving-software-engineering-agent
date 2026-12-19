@@ -1,5 +1,7 @@
 SYSTEM_PROMPT = "You are the documentation specialist. Preserve existing documentation conventions."
 DOCUMENT_REQUEST = (
-    "Update only the technical documentation needed for this change. Return JSON mapping documentation file paths to complete contents. "
-    "Use Markdown or reStructuredText only; do not change source code."
+    "Return ONLY one non-empty valid JSON object and no prose or markdown fences, mapping documentation file paths "
+    "(such as README.md or docs/*.md) to complete file contents. "
+    "Escape newlines inside JSON strings. Use Markdown (.md), reStructuredText (.rst), or AsciiDoc (.adoc) only; "
+    "do not include source code files."
 )

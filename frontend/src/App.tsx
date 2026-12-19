@@ -2,7 +2,7 @@ import React, { Component, FormEvent, useCallback, useEffect, useState } from 'r
 import {
   Activity, ArrowRight, BookOpen, Check, ChevronRight, CircleAlert, Code2, Command,
   FileCode2, FolderKanban, HeartPulse, LayoutDashboard, LoaderCircle, LogOut, Trash2,
-  Moon, Plus, RefreshCw, Search, Settings, ShieldCheck, Sun, Terminal, UserRound,
+  Moon, Plus, RefreshCw, Search, Settings, ShieldCheck, Sun, Terminal, Upload, UserRound,
   X,
 } from 'lucide-react'
 import { api, API_ROOT, taskSocketUrl } from './api'
@@ -207,6 +207,7 @@ function Projects({ token, onOpen, notify }: { token: string; onOpen: (id: strin
   const [show, setShow] = useState(false)
   const [error, setError] = useState('')
   const [deleting, setDeleting] = useState('')
+  const [uploading, setUploading] = useState('')
   const [editing, setEditing] = useState('')
   const [saving, setSaving] = useState('')
   const [editName, setEditName] = useState('')
@@ -248,6 +249,32 @@ function Projects({ token, onOpen, notify }: { token: string; onOpen: (id: strin
     catch (e) { notify(e instanceof Error ? e.message : 'Could not delete project', 'error') }
     finally { setDeleting('') }
   }
+  async function uploadZip(project: Project, event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    if (!file.name.toLowerCase().endsWith('.zip')) {
+      notify('Please select a .zip archive', 'error')
+      return
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      notify('ZIP file exceeds the 20 MB upload limit', 'error')
+      return
+    }
+    setUploading(project.id)
+    try {
+      const res = await api<{ uploaded_count: number; files: string[] }>(`/projects/${project.id}/repository/upload-zip`, token, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: file,
+      })
+      notify(`Uploaded ${res.uploaded_count} file(s) into “${project.name}”`)
+    } catch (e) {
+      notify(e instanceof Error ? e.message : 'Could not upload repository ZIP', 'error')
+    } finally {
+      setUploading('')
+    }
+  }
   return <><PageHeading eyebrow="HEALTHCARE CODEBASES" title="Healthcare Projects" description="Isolated repositories for healthcare application engineering, testing, and code review." action={<button className="primary-button" onClick={() => setShow(!show)}><Plus size={16} /> Create project</button>} />
     {show && <form className="panel create-project form-inline" onSubmit={create}><label>Project name<input name="name" required maxLength={160} placeholder="e.g. Patient scheduling service" /></label><label>Description<input name="description" maxLength={8000} placeholder="Healthcare software module and engineering scope" /></label><button className="primary-button"><Plus size={16} /> Create</button></form>}
     {error ? <ErrorState message={error} /> : busy ? <Loading /> : rows.length ? (
@@ -265,8 +292,12 @@ function Projects({ token, onOpen, notify }: { token: string; onOpen: (id: strin
             <button className="secondary-button" type="button" disabled={saving === p.id} onClick={() => { setEditing(''); setEditError('') }}>Cancel</button>
             <button className="primary-button" type="submit" disabled={saving === p.id}>{saving === p.id ? <><LoaderCircle className="spin" size={15} /> Saving?</> : 'Save changes'}</button>
           </div>
-        </form> : <button className="secondary-button project-delete" disabled={!!saving || !!deleting} onClick={() => beginEdit(p)} aria-label={`Edit ${p.name}`}>Edit project</button>}
-        <button className="danger-button project-delete" disabled={!!deleting || !!saving} onClick={() => remove(p)} aria-label={`Delete ${p.name}`}><Trash2 size={14} />{deleting === p.id ? 'Deleting?' : 'Delete project'}</button>
+        </form> : <button className="secondary-button project-delete" disabled={!!saving || !!deleting || !!uploading} onClick={() => beginEdit(p)} aria-label={`Edit ${p.name}`}>Edit project</button>}
+        <label className="secondary-button project-delete" aria-disabled={!!uploading || !!deleting || !!saving}>
+          <Upload size={14} />{uploading === p.id ? 'Uploading…' : 'Upload Repository ZIP'}
+          <input type="file" accept=".zip,application/zip" aria-label={`Upload Repository ZIP for ${p.name}`} disabled={!!uploading || !!deleting || !!saving} onChange={event => void uploadZip(p, event)} style={{ display: 'none' }} />
+        </label>
+        <button className="danger-button project-delete" disabled={!!deleting || !!saving || !!uploading} onClick={() => remove(p)} aria-label={`Delete ${p.name}`}><Trash2 size={14} />{deleting === p.id ? 'Deleting?' : 'Delete project'}</button>
       </article>)}</div>
     ) : <div className="panel"><Empty icon={<FolderKanban size={22} />} title="Create a healthcare software project" text="Connect an application codebase to analyze defects, generate tested changes, and review proposed fixes." action={<button className="primary-button" onClick={() => setShow(true)}><Plus size={16} /> Create healthcare project</button>} /></div>}</>
 }

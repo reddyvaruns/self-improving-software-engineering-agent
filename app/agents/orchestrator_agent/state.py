@@ -18,6 +18,8 @@ class AgentState(TypedDict, total=False):
     tests: dict[str, Any]
     documentation: dict[str, Any]
     correction_round: int
+    correction_status: str
+    correction_error: str
     report: str
     needs_approval: bool
     approval_id: str | None

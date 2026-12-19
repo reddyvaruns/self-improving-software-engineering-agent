@@ -1,12 +1,12 @@
 # Forge — Self-Improving Software Engineering Agent
 
-Forge is a local engineering workspace for projects, tasks, agent planning, sandboxed verification, human-reviewed changes, and persistent task memory. It is designed for synthetic engineering demos and local development. Agent-generated files are never written into a project until an authorized reviewer approves them.
+Forge is a local engineering workspace for projects, tasks, agent planning, sandboxed verification, owner-approved changes, and persistent task memory. It is designed for synthetic engineering demos and local development. Agent-generated files are never written into a project until its owner approves them.
 
 ## Current implementation
 
-Implemented modules include a FastAPI v1 API, PostgreSQL SQLAlchemy schema and Alembic migration, password authentication/JWTs, role checks, project/repository APIs, a PostgreSQL-backed durable task queue and worker, task events and WebSockets, a LangGraph agent workflow, Groq chat adapter with an explicit offline planning fallback, Docker-only test execution, approval-gated file application and version snapshots, Chroma semantic memory adapters, audit/analytics endpoints, a synthetic healthcare demo, and a React/TypeScript interface.
+Implemented modules include a FastAPI v1 API, PostgreSQL SQLAlchemy schema and Alembic migrations, password authentication/JWTs, owner-scoped project/repository APIs, a PostgreSQL-backed durable task queue and worker, task events and WebSockets, a LangGraph agent workflow, a passive workflow failure observer and distinct-task evidence counts, Groq chat adapter with an explicit offline planning fallback, Docker-only test execution, owner-approved file application and version snapshots, user-scoped Chroma semantic memory, audit/analytics endpoints, a synthetic healthcare demo, and a React/TypeScript interface.
 
-Runtime integrations have not been fully verified in the inspected environment. The current project environment does not have runtime dependencies installed; package-index access, PostgreSQL/Redis, and Docker were unavailable during checks. See [the environment assessment](ENVIRONMENT_ASSESSMENT.md) and [implementation checklist](IMPLEMENTATION_CHECKLIST.md) for verified status. No deployment is claimed until it is actually started and checked.
+Current workspace verification (2026-12-19): backend suite **69 passed, 2 skipped, 20 subtests passed**; frontend **2 tests passed** and the TypeScript/Vite production build passed. Docker Compose configuration parses, but the stack was not started. The live Docker workflow acceptance test is opt-in. See [the environment assessment](ENVIRONMENT_ASSESSMENT.md), [implementation checklist](IMPLEMENTATION_CHECKLIST.md), and [implementation audit](IMPLEMENTATION_AUDIT.md) for remaining gaps. No deployment is claimed until it is started and checked.
 
 ## Architecture
 
@@ -14,7 +14,7 @@ Runtime integrations have not been fully verified in the inspected environment. 
 - Backend: FastAPI under `/api/v1`, SQLAlchemy, PostgreSQL, Redis event notifications, LangGraph.
 - Structured memory/application data: PostgreSQL; vector memory: a dedicated ChromaDB server backed by the persistent `chroma_data` volume in Compose. Direct development can use `CHROMA_PERSIST_DIRECTORY` for embedded persistent storage.
 - Execution: Docker containers created per run with no network, read-only root filesystem, bounded memory/CPU/PIDs, filtered source copy, and cleanup. There is no host-execution fallback.
-- Governance: every generated code change is stored as a pending approval and only applied by an admin/reviewer action. A snapshot is saved before applying.
+- Governance: every generated code change is stored as a pending approval and only applied after the project owner approves it. A snapshot is saved before applying.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/API.md](docs/API.md), [docs/AGENT_WORKFLOW.md](docs/AGENT_WORKFLOW.md), [docs/SECURITY.md](docs/SECURITY.md), and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
@@ -63,26 +63,26 @@ In another terminal, install frontend dependencies and run Vite:
 
 ```powershell
 Set-Location frontend
-npm install
+npm ci
 npm run dev
 ```
 
 ## Tests
 
-Backend unit tests:
+Backend tests:
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Frontend component tests (after `npm install`):
+Frontend component tests (after `npm ci`):
 
 ```powershell
 Set-Location frontend
 npm test
 ```
 
-Live PostgreSQL, Redis, Chroma, browser, Groq, and Docker integration tests still need to run on a machine where those services/dependencies are reachable.
+See [IMPLEMENTATION_AUDIT.md](IMPLEMENTATION_AUDIT.md) and [ENVIRONMENT_ASSESSMENT.md](ENVIRONMENT_ASSESSMENT.md) for actual integration evidence and current environment limitations. Docker and native Node dependency availability vary by session; a successful build alone is not evidence of a live integration.
 
 ## Healthcare demo
 

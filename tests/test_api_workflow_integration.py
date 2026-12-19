@@ -42,14 +42,17 @@ class APIWorkflowIntegrationTests(unittest.TestCase):
                 "PROJECTS_DIR": str(Path(temporary) / "projects"),
                 "LOGS_DIR": str(Path(temporary) / "logs"),
                 "SANDBOX_NETWORK_ENABLED": "false",
+                "MEMORY_ENABLED": "false",
             })
             script = r'''
 from fastapi.testclient import TestClient
 from app.main import app
-from app.db import SessionLocal
+from app.db import Base, SessionLocal, engine
 from app.models import ApprovalRequest, Task
 from app.agent.runtime import run_task
+Base.metadata.create_all(engine)
 with TestClient(app) as client:
+    assert app.state.memory is None, 'disabled memory should not initialize an embedded Chroma store'
     created = client.post('/api/v1/auth/register', json={
         'email':'owner@example.invalid','full_name':'Workspace Owner',
         'password':'a-long-test-password-123'})
@@ -69,42 +72,61 @@ with TestClient(app) as client:
     task = response.json()
     run_task(task['id'])
     detail = client.get(f"/api/v1/tasks/{task['id']}", headers=headers).json()
-    assert detail['status'] == 'completed', detail
+    assert detail['status'] == 'blocked', detail
     assert client.get('/api/v1/dashboard', headers=headers).json()['task_count'] == 1
     reviewer = client.post('/api/v1/auth/register', json={
         'email':'reviewer@example.invalid','full_name':'Change Reviewer',
         'password':'a-long-reviewer-password-123'}).json()
-    assert client.patch(f"/api/v1/users/{reviewer['id']}/role?role=reviewer", headers=headers).status_code == 200
+    assert reviewer['role'] == 'engineer'
     reviewer_token = client.post('/api/v1/auth/login', json={
         'email':'reviewer@example.invalid','password':'a-long-reviewer-password-123'}).json()['access_token']
     reviewer_headers = {'Authorization': 'Bearer ' + reviewer_token}
+    assert client.get(f'/api/v1/projects/{project_id}', headers=reviewer_headers).status_code == 403
+    assert client.get(f"/api/v1/tasks/{task['id']}", headers=reviewer_headers).status_code == 403
+    assert client.get(f'/api/v1/projects/{project_id}/repository/files', headers=reviewer_headers).status_code == 403
+    assert client.get('/api/v1/projects', headers=reviewer_headers).json() == []
+    assert client.get('/api/v1/dashboard', headers=reviewer_headers).json()['project_count'] == 0
     with SessionLocal() as db:
         db.get(Task, task['id']).status = 'awaiting_approval'
         approval = ApprovalRequest(task_id=task['id'], requested_by=created.json()['id'],
             action='apply_code_changes', details={'files':{'example.py':'new content\n'},
-            'diff':'-old content\n+new content\n','tests':{'available':False}})
+            'diff':'-old content\n+new content\n','tests':{'available':True,'passed':True,'status':'passed'}})
         db.add(approval)
         db.commit()
         approval_id = approval.id
-    decision = client.post(f'/api/v1/approvals/{approval_id}/decision', headers=reviewer_headers,
+        approval.details = {**approval.details, 'tests':{'available':False,'passed':False,'status':'blocked'}}
+        db.commit()
+    assert client.get('/api/v1/approvals', headers=reviewer_headers).json() == []
+    assert client.post(f'/api/v1/approvals/{approval_id}/decision', headers=reviewer_headers,
+        json={'decision':'rejected','note':'cross-user attempt'}).status_code == 403
+    untested = client.post(f'/api/v1/approvals/{approval_id}/decision', headers=headers,
+        json={'decision':'approved','note':'must be rejected until tests pass'})
+    assert untested.status_code == 409, untested.text
+    assert (root / 'example.py').read_text(encoding='utf-8') == 'old content\n'
+    with SessionLocal() as db:
+        approval = db.get(ApprovalRequest, approval_id)
+        approval.details = {**approval.details, 'tests':{'available':True,'passed':True,'status':'passed'}}
+        db.commit()
+    decision = client.post(f'/api/v1/approvals/{approval_id}/decision', headers=headers,
         json={'decision':'approved','note':'integration approval'})
     assert decision.status_code == 200, decision.text
-    assert client.post(f'/api/v1/approvals/{approval_id}/decision', headers=reviewer_headers,
+    assert client.post(f'/api/v1/approvals/{approval_id}/decision', headers=headers,
         json={'decision':'rejected','note':'duplicate decision'}).status_code == 409
     assert (root / 'example.py').read_text(encoding='utf-8') == 'new content\n'
     versions = client.get(f'/api/v1/projects/{project_id}/versions', headers=headers).json()['versions']
     assert versions
-    rollback = client.post(f"/api/v1/projects/{project_id}/versions/{versions[0]['id']}/rollback", headers=reviewer_headers)
+    rollback = client.post(f"/api/v1/projects/{project_id}/versions/{versions[0]['id']}/rollback", headers=headers)
     assert rollback.status_code == 200, rollback.text
     assert (root / 'example.py').read_text(encoding='utf-8') == 'old content\n'
     with SessionLocal() as db:
         db.get(Task, task['id']).status = 'awaiting_approval'
         rejected = ApprovalRequest(task_id=task['id'], requested_by=created.json()['id'],
-            action='apply_code_changes', details={'files':{'example.py':'must not be written\n'}})
+            action='apply_code_changes', details={'files':{'example.py':'must not be written\n'},
+            'tests':{'available':True,'passed':True,'status':'passed'}})
         db.add(rejected)
         db.commit()
         rejected_id = rejected.id
-    rejection = client.post(f'/api/v1/approvals/{rejected_id}/decision', headers=reviewer_headers,
+    rejection = client.post(f'/api/v1/approvals/{rejected_id}/decision', headers=headers,
         json={'decision':'rejected','note':'regression rejection'})
     assert rejection.status_code == 200, rejection.text
     assert (root / 'example.py').read_text(encoding='utf-8') == 'old content\n'
@@ -112,6 +134,8 @@ with TestClient(app) as client:
     assert queued_tests.status_code == 202, queued_tests.text
     assert queued_tests.json()['status'] == 'queued'
     assert client.get(f"/api/v1/tasks/{task['id']}/events", headers=headers).json()
+    assert client.post('/api/v1/auth/logout', headers=headers).status_code == 200
+    assert client.get('/api/v1/auth/me', headers=headers).status_code == 401
 '''
             result = subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1],
                                     env=env, capture_output=True, text=True, timeout=90)

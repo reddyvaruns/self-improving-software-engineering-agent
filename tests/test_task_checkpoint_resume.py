@@ -103,7 +103,7 @@ with SessionLocal() as db:
 run_task(task_id, None)
 with SessionLocal() as db:
     task = db.get(Task, task_id)
-    assert task.status == 'completed', task.status
+    assert task.status == 'blocked', task.status
     assert task.checkpoint == {}
     assert task.checkpoint_node is None
     assert len(list(db.scalars(select(AgentSession).where(AgentSession.task_id == task_id)))) == 1

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,6 +25,10 @@ class CorrectionProvider:
             return "Acceptance criteria: tests must pass."
         if "JSON array" in system:
             return '[{"step":"Implement and verify"}]'
+        if system.startswith("You are the testing specialist"):
+            return json.dumps({"tests/test_candidate.py": "from pathlib import Path\n\ndef test_candidate_source_exists():\n    assert any(path.is_file() for path in Path('.').iterdir())\n"})
+        if system.startswith("You are the independent code review specialist"):
+            return '{"findings":[]}'
         if system.startswith("You are a careful software engineer"):
             return '{"app.py":"first candidate"}'
         if system.startswith("Repair only"):
@@ -75,7 +80,7 @@ class AgentCheckpointTests(unittest.TestCase):
         self.assertEqual(checkpointed[-1]["_resume_at"], "plan")
         self.assertFalse(any(event[0] == "requirement_analysis_started" for event in resumed_events))
         self.assertTrue(any(event[0] == "planning_started" for event in resumed_events))
-        self.assertIn("Task analysis complete.", final_state["report"])
+        self.assertIn("Task blocked:", final_state["report"])
 
     def test_failed_sandbox_test_triggers_correction_and_regression_rerun(self):
         with tempfile.TemporaryDirectory(prefix="agent-correction-") as temporary:

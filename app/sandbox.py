@@ -8,6 +8,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import tarfile
 import tempfile
 import threading
 import time
@@ -24,6 +25,22 @@ MAX_INPUT_BYTES = 50_000_000
 MAX_OUTPUT_BYTES = 20_000
 MAX_FILE_BYTES = 5_000_000
 DEFAULT_IMAGE = "engineering-agent-sandbox-python:0.1.0"
+_TAR_EXTRACTOR = r'''import pathlib,sys,tarfile
+root=pathlib.Path('/workspace')
+with tarfile.open(fileobj=sys.stdin.buffer,mode='r|') as archive:
+ for item in archive:
+  parts=pathlib.PurePosixPath(item.name).parts
+  if not parts or item.name.startswith('/') or any(part in ('','.', '..') for part in parts) or not item.isfile():
+   raise SystemExit('unsafe sandbox archive entry')
+  target=root.joinpath(*parts)
+  if root not in target.resolve().parents:
+   raise SystemExit('sandbox archive path escaped workspace')
+  target.parent.mkdir(parents=True,exist_ok=True)
+  source=archive.extractfile(item)
+  if source is None: raise SystemExit('sandbox archive entry is unreadable')
+  with source,target.open('xb') as output:
+   while chunk:=source.read(65536): output.write(chunk)
+'''
 
 
 @dataclass(frozen=True)
@@ -108,10 +125,8 @@ class DockerSandbox:
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
                 "--user", "65534:65534", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=128m",
                 "--tmpfs", "/workspace:rw,nosuid,nodev,size=512m,uid=65534,gid=65534,mode=1777",
-                "--mount", f"type=bind,source={work},target=/input,readonly",
                 "-e", "PYTHONDONTWRITEBYTECODE=1", "-w", "/workspace", image,
-                "/bin/sh", "-lc",
-                "cp -a /input/. /workspace/ && touch /tmp/.agent-sandbox-ready && while :; do sleep 3600; done",
+                "/bin/sh", "-lc", "while :; do sleep 3600; done",
             ]
             try:
                 created = self._docker(*create_args, timeout=30)
@@ -125,18 +140,16 @@ class DockerSandbox:
                         result = SandboxResult(False, False, started.returncode if started else None,
                                                "Sandbox container could not be started.", time.monotonic() - started_at)
                     else:
-                        ready = False
-                        ready_deadline = time.monotonic() + 30
-                        while time.monotonic() < ready_deadline:
-                            check = self._docker("exec", container, "/bin/sh", "-lc",
-                                                 "test -f /tmp/.agent-sandbox-ready", timeout=5)
-                            if check and check.returncode == 0:
-                                ready = True
-                                break
-                            time.sleep(0.1)
-                        if not ready:
-                            result = SandboxResult(False, False, check.returncode if check else None,
-                                                   "Filtered project files could not be mounted into the sandbox workspace.", time.monotonic() - started_at)
+                        copied, copy_output, copy_timed_out = self._copy_into_container(work, container)
+                        if copy_timed_out:
+                            self._docker("kill", container, timeout=5)
+                            result = SandboxResult(False, False, None,
+                                (copy_output + "\nSandbox input transfer timed out.")[-self.output_limit_bytes:],
+                                time.monotonic() - started_at)
+                        elif copied != 0:
+                            result = SandboxResult(False, False, copied,
+                                ("Sandbox input transfer failed. " + copy_output)[-self.output_limit_bytes:],
+                                time.monotonic() - started_at)
                         else:
                             exit_code, output, timed_out = self._stream_exec(container, command)
                             if timed_out:
@@ -155,6 +168,77 @@ class DockerSandbox:
                                                (result.output + "\nSandbox cleanup failed; operator intervention may be required.")[-self.output_limit_bytes:],
                                                time.monotonic() - started_at)
         return result
+
+    def _copy_into_container(self, source: Path, container: str) -> tuple[int | None, str, bool]:
+        """Stream filtered files through the Docker API, without host bind paths.
+
+        Docker bind sources are resolved by the daemon's host namespace, which cannot
+        see a temporary path inside a containerized worker. The tar stream avoids that.
+        """
+        archive = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b")
+        try:
+            with tarfile.open(fileobj=archive, mode="w") as tar:
+                for current, _dirs, files in os.walk(source, followlinks=False):
+                    current_path = Path(current)
+                    for filename in files:
+                        path = current_path / filename
+                        try:
+                            if not stat.S_ISREG(path.lstat().st_mode):
+                                continue
+                            tar.add(path, arcname=path.relative_to(source).as_posix(), recursive=False)
+                        except FileNotFoundError:
+                            continue
+            archive.seek(0)
+            args = [*self.command, "exec", "-i", container, "python", "-c", _TAR_EXTRACTOR]
+            creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0
+            process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, bufsize=0, start_new_session=(os.name != "nt"),
+                creationflags=creationflags)
+            tail = bytearray()
+            lock = threading.Lock()
+
+            def drain_output() -> None:
+                assert process.stdout is not None
+                while True:
+                    chunk = process.stdout.read(8192)
+                    if not chunk:
+                        break
+                    with lock:
+                        tail.extend(chunk)
+                        if len(tail) > self.output_limit_bytes:
+                            del tail[:len(tail) - self.output_limit_bytes]
+
+            def write_archive() -> None:
+                try:
+                    assert process.stdin is not None
+                    while chunk := archive.read(64 * 1024):
+                        process.stdin.write(chunk)
+                except (BrokenPipeError, OSError):
+                    pass
+                finally:
+                    if process.stdin is not None:
+                        process.stdin.close()
+
+            reader = threading.Thread(target=drain_output, daemon=True, name="sandbox-copy-output")
+            writer = threading.Thread(target=write_archive, daemon=True, name="sandbox-input-transfer")
+            reader.start()
+            writer.start()
+            timed_out = False
+            try:
+                exit_code = process.wait(timeout=self.timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                self._terminate_process(process)
+                exit_code = None
+            writer.join(timeout=2)
+            reader.join(timeout=2)
+            if process.stdout is not None:
+                process.stdout.close()
+            with lock:
+                output = bytes(tail).decode("utf-8", errors="replace")
+            return exit_code, output, timed_out
+        finally:
+            archive.close()
 
     def _stream_exec(self, container: str, command: str) -> tuple[int | None, str, bool]:
         args = [*self.command, "exec", container, "/bin/sh", "-lc", command]

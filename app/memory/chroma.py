@@ -69,8 +69,12 @@ class ChromaVectorIndex:
             metadatas=[metadata],
         )
 
+    def delete(self, record_ids: list[UUID]) -> None:
+        if record_ids:
+            self._collection.delete(ids=[str(record_id) for record_id in record_ids])
+
     def query(self, text: str, *, limit: int = 5, minimum_similarity: float = 0.0,
-              user_id: str | None = None) -> list[tuple[UUID, float]]:
+              user_id: str | None = None, project_id: str | None = None) -> list[tuple[UUID, float]]:
         if not text.strip() or limit < 1:
             return []
         query_args = {
@@ -78,8 +82,15 @@ class ChromaVectorIndex:
             "n_results": limit,
             "include": ["distances", "metadatas"],
         }
+        filters = []
         if user_id is not None:
-            query_args["where"] = {"user_id": user_id}
+            filters.append({"user_id": user_id})
+        if project_id is not None:
+            filters.append({"project_id": project_id})
+        if len(filters) == 1:
+            query_args["where"] = filters[0]
+        elif filters:
+            query_args["where"] = {"$and": filters}
         result = self._collection.query(**query_args)
         ids = (result.get("ids") or [[]])[0]
         distances = (result.get("distances") or [[]])[0]

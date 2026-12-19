@@ -1,5 +1,9 @@
 # Local deployment
 
+## Current verification (2026-12-19)
+
+`docker compose config --quiet` passed with Docker Compose 5.8.1 and Docker Engine 29.10.2 reachable. The stack was not started; no service-level health or shutdown claim is made. The Compose configuration includes the independent observer service, which does not mount the Docker socket; only the worker requires it. The opt-in deterministic Docker workflow test passed outside Compose. Full migration/application validation against PostgreSQL remains outstanding.
+
 The default `docker-compose.yml` runs the frontend, API, durable task worker and private ChromaDB server, while reusing PostgreSQL/Redis on the host. It publishes frontend and API on loopback only; database and Chroma ports are not published. Set `APP_DATABASE_HOST` and `APP_REDIS_HOST` for other reachable hostnames. The Compose environment maps the existing `.env` localhost URLs to `host.docker.internal` without editing `.env`. Chroma data lives in the dedicated `chroma_data` volume mounted at `/data`.
 
 ```powershell
@@ -9,6 +13,8 @@ docker compose logs -f backend
 ```
 
 Frontend: `http://localhost:5173`; backend: `http://localhost:8000`; OpenAPI: `http://localhost:8000/docs`. Ports can be changed with `FRONTEND_PORT` and `APP_PORT` in `.env`.
+
+Before starting an existing database with this version, back it up and apply the additive ownership/observation migrations with `python -m alembic upgrade head`. The migrations preserve account and project rows and normalize legacy account roles.
 
 If existing PostgreSQL/Redis are not available, explicitly add private local fallback services:
 
@@ -21,3 +27,5 @@ PostgreSQL and Redis containers have persistent named volumes and no host port m
 Stop with `docker compose down` (or the same `-f` pair used at startup). Volumes persist; `down -v` deletes data. PostgreSQL backups should be made with `pg_dump`; back up the `chroma_data` volume along with the database. `/health/live` verifies process liveness; `/health/ready` checks PostgreSQL, Redis, recent worker heartbeat and memory service health, and reports worker sandbox status.
 
 Phase 2 verified the Docker Engine through Docker Desktop's Windows named pipe using an official temporary CLI; Docker Compose remains unavailable. PostgreSQL and Redis were reused. A loopback-only Chroma 1.5.3 service is running on `127.0.0.1:8001` with the dedicated `engineering_agent_chroma` volume, leaving the app's default host API port 8000 free. For direct host processes, set `CHROMA_SERVER_URL=http://127.0.0.1:8001` in the process environment; `.env` remains unchanged. The app and worker passed readiness checks with PostgreSQL, Redis, Chroma, local embeddings, and sandbox enabled. The Compose stack itself was not started or verified; it uses its private `chromadb:8000` endpoint and its documented commands remain unverified.
+
+In the remediation follow-up, `docker compose config --quiet` parsed the deployment file successfully, but `docker info` could not connect to the current Docker Desktop Linux Engine pipe (`npipe:////./pipe/dockerDesktopLinuxEngine`). Container startup, service health, shutdown, and worker-only socket access in a running Compose deployment therefore remain unverified in this session. In source configuration, the worker is the only service with a Docker socket volume.

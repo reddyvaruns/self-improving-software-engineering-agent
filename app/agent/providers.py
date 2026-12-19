@@ -17,14 +17,18 @@ class ChatProvider(Protocol):
 
 
 class ProviderUnavailable(RuntimeError):
-    pass
+    def __init__(self, message: str, *, status_code: int | None = None, retryable: bool = False):
+        super().__init__(message)
+        self.status_code = status_code
+        self.retryable = retryable
 
 
 class GroqChatProvider:
     name = "groq"
 
-    def __init__(self, api_key: str, model: str, timeout: int = 45):
+    def __init__(self, api_key: str, model: str, timeout: int = 45, *, max_retries: int = 2, sleep=time.sleep):
         self._key, self._model, self._timeout = api_key, model, timeout
+        self._max_retries, self._sleep = max(0, min(max_retries, 3)), sleep
 
     def complete(self, system: str, prompt: str) -> str:
         if not self._key or not self._model:
@@ -35,22 +39,58 @@ class GroqChatProvider:
         request = Request("https://api.groq.com/openai/v1/chat/completions", data=payload, method="POST", headers={
             "Authorization": "Bearer " + self._key, "Content-Type": "application/json", "User-Agent": "forge-engineering-agent/0.1",
         })
-        started = time.monotonic()
         operation = system.split(".", 1)[0][:80]
         from .observability import record_model_call
-        try:
-            with urlopen(request, timeout=self._timeout) as response:
-                data = json.loads(response.read())
-            result = data["choices"][0]["message"]["content"]
-            record_model_call(self.name, self._model, operation, True, int((time.monotonic() - started) * 1000))
-            return result
-        except (HTTPError, URLError, TimeoutError, OSError, ValueError, KeyError, IndexError) as exc:
-            record_model_call(self.name, self._model, operation, False, int((time.monotonic() - started) * 1000), type(exc).__name__)
-            if isinstance(exc, HTTPError):
-                print("Groq HTTP status:", exc.code)
-                print("Groq response:", exc.read().decode("utf-8", errors="replace"))
-
-            raise ProviderUnavailable(f"Groq request failed ({type(exc).__name__})") from None
+        transient_statuses = {408, 429, 500, 502, 503, 504}
+        attempts = self._max_retries + 1
+        for attempt in range(attempts):
+            started = time.monotonic()
+            try:
+                with urlopen(request, timeout=self._timeout) as response:
+                    raw = response.read()
+                data = json.loads(raw)
+                choices = data.get("choices") if isinstance(data, dict) else None
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                    raise ProviderUnavailable("Groq response did not contain a completion")
+                choice = choices[0]
+                message = choice.get("message")
+                result = message.get("content") if isinstance(message, dict) else None
+                if not isinstance(result, str) or not result.strip():
+                    raise ProviderUnavailable("Groq returned an empty completion")
+                if choice.get("finish_reason") == "length":
+                    raise ProviderUnavailable("Groq completion was truncated by the model token limit")
+                record_model_call(self.name, self._model, operation, True,
+                                  int((time.monotonic() - started) * 1000))
+                return result
+            except HTTPError as exc:
+                retryable = exc.code in transient_statuses
+                record_model_call(self.name, self._model, operation, False,
+                                  int((time.monotonic() - started) * 1000), f"HTTP_{exc.code}")
+                # Never log the response body: providers may reflect prompt or account data.
+                try:
+                    exc.close()
+                except OSError:
+                    pass
+                if retryable and attempt + 1 < attempts:
+                    self._sleep(min(1.0, 0.2 * (2 ** attempt)))
+                    continue
+                raise ProviderUnavailable(f"Groq request failed with HTTP {exc.code}",
+                                          status_code=exc.code, retryable=retryable) from None
+            except (URLError, TimeoutError, OSError) as exc:
+                record_model_call(self.name, self._model, operation, False,
+                                  int((time.monotonic() - started) * 1000), type(exc).__name__)
+                if attempt + 1 < attempts:
+                    self._sleep(min(1.0, 0.2 * (2 ** attempt)))
+                    continue
+                raise ProviderUnavailable(f"Groq connection failed ({type(exc).__name__})", retryable=True) from None
+            except (json.JSONDecodeError, UnicodeDecodeError, KeyError, TypeError) as exc:
+                record_model_call(self.name, self._model, operation, False,
+                                  int((time.monotonic() - started) * 1000), type(exc).__name__)
+                raise ProviderUnavailable("Groq returned a malformed completion response") from None
+            except ProviderUnavailable as exc:
+                record_model_call(self.name, self._model, operation, False,
+                                  int((time.monotonic() - started) * 1000), type(exc).__name__)
+                raise
 
 
 class LocalPlanningFallback:

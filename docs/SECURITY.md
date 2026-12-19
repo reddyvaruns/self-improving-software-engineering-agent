@@ -1,6 +1,6 @@
 # Security controls and limitations
 
-- Passwords use salted PBKDF2-HMAC-SHA256; tokens use HS256 and an environment secret. Authorization checks are applied to project ownership and reviewer/admin decisions.
+- Passwords use salted PBKDF2-HMAC-SHA256; tokens use HS256 and an environment secret. Registration grants the same standard permissions to every account. Project operations and approval decisions are checked against the authenticated project owner.
 - Raw API keys are not stored in PostgreSQL or returned from settings endpoints. Provider HTTP exceptions avoid logging credential-bearing request details.
 - Repository file paths reject traversal and sensitive dot-env/SSH key paths. Agent candidates have path and total-size limits. Repository inspection excludes environment files and dependency/VCS directories.
 - Generated code runs only in Docker: network disabled, root filesystem read-only, no capabilities, no-new-privileges, non-root user, PID/memory/CPU limits, temporary writable filesystem, and forced cleanup. Docker daemon/socket access remains powerful host access and must be restricted to a trusted local operator.

@@ -1,5 +1,15 @@
 # Environment assessment
 
+## Current verification update (2026-12-19)
+
+- Backend full suite: **69 passed, 2 skipped, 20 subtests passed**. Frontend Vitest: **2 passed**; TypeScript/Vite production build passed.
+- Docker Engine 29.10.2 became reachable through an escalated local command. `docker compose config --quiet` passed; no Compose containers were started and `docker compose ps --all` was empty. The existing `engineering-agent-chromadb` service was not modified.
+- The opt-in Docker workflow acceptance test passed with temporary SQLite and a deterministic synthetic task. It exercised worker claim, sandboxed test, owner approval, application, snapshot, and rollback. It does not validate live PostgreSQL or Groq code generation.
+- Migration chain remains unverified against PostgreSQL this turn. SQLite is not a compatible substitute because the initial migration uses PostgreSQL JSONB syntax. No database was migrated or changed.
+- `.env` was preserved and no secret values were displayed.
+
+Older environment notes below are historical snapshots; use this dated update and the implementation audit for current state.
+
 Inspected and rechecked on 2026-12-18 from the project workspace.
 
 ## Repository contents
@@ -43,6 +53,13 @@ Inspected and rechecked on 2026-12-18 from the project workspace.
 Names below were read from `.env`; values were deliberately not displayed. No matching process-level variables were present for database, Redis, Docker, frontend, or LLM configuration.
 
 `APP_NAME`, `APP_ENV`, `DEBUG`, `APP_SECRET_KEY`, `APP_HOST`, `APP_PORT`, `FRONTEND_PORT`, `TIMEZONE`, `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_TEMPERATURE`, `LLM_MAX_TOKENS`, `LLM_TIMEOUT`, `DATABASE_URL`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`, `REDIS_URL`, `VECTOR_STORE`, `MEMORY_ENABLED`, `MEMORY_TOP_K`, `MEMORY_SIMILARITY_THRESHOLD`, `MEMORY_MAX_RESULTS`, `MEMORY_AUTO_SAVE`, `AGENT_MAX_ITERATIONS`, `AGENT_TIMEOUT`, `AGENT_AUTO_RETRY`, `AGENT_HUMAN_APPROVAL`, `AGENT_MAX_PARALLEL_TASKS`, `SANDBOX_ENABLED`, `SANDBOX_RUNTIME`, `SANDBOX_TIMEOUT`, `SANDBOX_MEMORY_LIMIT`, `SANDBOX_CPU_LIMIT`, `SANDBOX_NETWORK_ENABLED`, `SANDBOX_MAX_OUTPUT_SIZE`, `ENABLE_PYTEST`, `ENABLE_RUFF`, `ENABLE_MYPY`, `ENABLE_BANDIT`, `ENABLE_SEMGREP`, `ENABLE_COVERAGE`, `STORAGE_ROOT`, `PROJECTS_DIR`, `UPLOADS_DIR`, `REPORTS_DIR`, `LOGS_DIR`, `MAX_UPLOAD_SIZE_MB`, `JWT_SECRET_KEY`, `JWT_ACCESS_TOKEN_EXPIRE_MINUTES`, `JWT_REFRESH_TOKEN_EXPIRE_DAYS`, `PASSWORD_HASH_ALGORITHM`, `VITE_API_BASE_URL`, `VITE_WS_URL`, `GIT_ENABLED`, `GIT_AUTO_COMMIT`, `GIT_AUTO_PUSH`, `LOG_LEVEL`, `ENABLE_AUDIT_LOGS`, `ENABLE_METRICS`, `HEALTHCARE_DEMO_ENABLED`, `USE_SYNTHETIC_PATIENT_DATA`, `REAL_PATIENT_DATA_ENABLED`.
+
+## Follow-on environment verification (2026-12-18)
+
+- Docker Compose CLI is present and `docker compose config --quiet` succeeds, but Docker Engine is currently unreachable: `docker info` reports the Linux Engine named pipe `npipe:////./pipe/dockerDesktopLinuxEngine` is absent. The Compose file was parsed, not started.
+- Node.js v26.15.1 and npm 11.21.3 are available in this session. The pinned lockfile root versions match exact package versions. `npm ci --ignore-scripts --offline` failed with Windows `EPERM` unlinking a native Rolldown binary; an isolated offline retry lacked cached `xmlchars`. Tests and build after the dependency pin/test changes remain unverified.
+- Backend regression suite after this remediation: 54 passed, 1 skipped, 20 subtests passed. Python compileall passed.
+- `.env` was not modified; no environment values or credentials were printed.
 
 ## Remaining environment limitations
 

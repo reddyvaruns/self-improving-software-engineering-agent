@@ -6,8 +6,8 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from ..models import User
-from ..security import decode_token
+from ..models import RevokedToken, User
+from ..security import decode_token, token_identifier
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -20,14 +20,8 @@ def current_user(credentials: HTTPAuthorizationCredentials | None = Depends(bear
     except ValueError:
         raise HTTPException(401, "Invalid or expired access token", headers={"WWW-Authenticate": "Bearer"}) from None
     user = db.get(User, claims.get("sub"))
+    if db.get(RevokedToken, token_identifier(credentials.credentials, claims)) is not None:
+        raise HTTPException(401, "Access token has been revoked", headers={"WWW-Authenticate": "Bearer"})
     if user is None or not user.active:
         raise HTTPException(401, "User is unavailable")
     return user
-
-
-def require_roles(*roles: str):
-    def dependency(user: User = Depends(current_user)) -> User:
-        if user.role not in roles:
-            raise HTTPException(403, "Insufficient permissions")
-        return user
-    return dependency

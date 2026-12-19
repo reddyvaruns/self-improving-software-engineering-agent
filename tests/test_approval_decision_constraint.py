@@ -1,29 +1,13 @@
 from __future__ import annotations
 
 import unittest
-import importlib
-import sys
-from types import ModuleType
-from unittest.mock import patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import DeclarativeBase, Session
+from sqlalchemy.orm import Session
 
-
-base_module = ModuleType("app.db")
-
-
-class IsolatedBase(DeclarativeBase):
-    pass
-
-
-base_module.Base = IsolatedBase
-with patch.dict(sys.modules, {"app.db": base_module}):
-    models = importlib.import_module("app.models")
-Base = models.Base
-ApprovalDecision = models.ApprovalDecision
-sys.modules.pop("app.models", None)
+from app.db import Base
+from app.models import ApprovalDecision
 
 
 class ApprovalDecisionConstraintTests(unittest.TestCase):

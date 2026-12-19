@@ -17,8 +17,10 @@ from ..repository import change_diff
 from ..sandbox import DockerSandbox
 from ..cache import publish_task_event
 from ..memory.service import MemoryService
+from ..agents.orchestrator_agent.checkpoint_manager import CheckpointManager
+from ..agents.orchestrator_agent.execution_manager import ExecutionManager
 from .graph import build_graph
-from .providers import configured_provider
+from .providers import ProviderUnavailable, configured_provider
 from .context import current_task_id
 
 log = logging.getLogger(__name__)
@@ -58,37 +60,29 @@ def run_task(task_id: str, memory: MemoryService | None = None) -> None:
                 if not active or active.status == "cancelled":
                     raise RuntimeError("Task cancelled")
                 step_order += 1
+                payload = {**payload, "provider": provider.name,
+                           "model": getattr(provider, "_model", "") or provider.name}
                 event = AgentEvent(task_id=task_id, kind=kind, message=message[:4000], payload=payload)
                 session.add(event)
-                step_status = "running" if kind.endswith("_started") else "completed"
+                step_status = "running" if kind.endswith("_started") else "failed" if kind.endswith("_failed") else "completed"
                 session.add(TaskStep(task_id=task_id, step_order=step_order, name=kind[:100], status=step_status, details=payload))
                 session.commit()
                 publish_task_event(task_id, {"id": event.id, "kind": kind, "message": message[:4000], "payload": payload})
             finally:
                 session.close()
 
-        def save_checkpoint(snapshot: dict) -> None:
-            checkpoint_db = SessionLocal()
-            try:
-                active = checkpoint_db.get(Task, task_id)
-                if active is None or active.status == "cancelled":
-                    raise RuntimeError("Task cancelled before checkpoint commit")
-                active.checkpoint = snapshot
-                active.checkpoint_node = snapshot.get("_resume_at")
-                checkpoint_db.commit()
-            finally:
-                checkpoint_db.close()
-
-        graph = build_graph(provider, DockerSandbox(), emit, max_corrections=settings.agent_max_corrections,
-                            checkpoint=save_checkpoint)
-        resume_state = dict(task.checkpoint) if isinstance(task.checkpoint, dict) else {}
+        checkpoint_manager = CheckpointManager(task_id)
+        graph = ExecutionManager(task_id, provider, DockerSandbox(), emit,
+                                 checkpoint_manager, max_corrections=settings.agent_max_corrections,
+                                 graph_builder=build_graph).build()
+        resume_state = checkpoint_manager.restore(task)
         relevant_memories = []
         if not resume_state and memory is not None:
             try:
-                relevant_memories = [row for row in memory.search(task.description, limit=10, user_id=task.created_by)
-                                     if row.record.metadata.get("user_id") == task.created_by
-                                     or row.record.metadata.get("project_id") == project.id]
-                db.add_all([MemoryRetrievalEvent(user_id=task.created_by, task_id=task.id,
+                relevant_memories = [row for row in memory.search(task.description, limit=10, user_id=project.owner_id)
+                                     if row.record.metadata.get("user_id") == project.owner_id
+                                     and row.record.metadata.get("project_id") in (None, project.id)]
+                db.add_all([MemoryRetrievalEvent(user_id=project.owner_id, task_id=task.id,
                                                  memory_id=str(row.record.id), similarity=row.similarity)
                             for row in relevant_memories])
                 db.commit()
@@ -122,9 +116,9 @@ def run_task(task_id: str, memory: MemoryService | None = None) -> None:
         task.checkpoint_node = None
         changes = state.get("candidate_files", {})
         test_result = state.get("tests", {})
-        if test_result:
+        if test_result and test_result.get("status") != "skipped":
             test_run = TestRun(task_id=task.id,
-                           status="passed" if test_result.get("passed") else ("unavailable" if not test_result.get("available") else "failed"),
+                           status=test_result.get("status", "failed"),
                            exit_code=test_result.get("exit_code"), output=str(test_result.get("output", ""))[-20_000:],
                            duration_seconds=int(test_result.get("duration_seconds", 0)))
             db.add(test_run)
@@ -139,7 +133,9 @@ def run_task(task_id: str, memory: MemoryService | None = None) -> None:
             db.add(Correction(task_id=task.id, correction_round=correction_round,
                               verified=bool(test_result.get("passed")),
                               details={"tests_passed": bool(test_result.get("passed")), "candidate_file_count": len(changes)}))
-        if changes:
+        if (changes and test_result.get("passed") is True
+                and state.get("final_status") == "awaiting_approval"
+                and state.get("needs_approval") is True):
             root = Path(project.root_path)
             approval = ApprovalRequest(
                 task_id=task.id,
@@ -152,12 +148,12 @@ def run_task(task_id: str, memory: MemoryService | None = None) -> None:
             db.add(AgentEvent(task_id=task.id, kind="approval_requested", message="Code changes are ready for review; they have not been applied.", payload={"approval_id": approval.id}))
             task.status = "awaiting_approval"
         else:
-            tests = state.get("tests", {})
-            task.status = "completed" if tests.get("passed") or not tests.get("available") else "failed"
-        db.add(AuditLog(actor_id=task.created_by, action="agent_task_finished", entity_type="task", entity_id=task.id, details={"status": task.status}))
-        score = 1.0 if test_result.get("passed") else (0.45 if not test_result.get("available") else 0.2)
+            task.status = state.get("final_status", "failed")
+        db.add(AuditLog(actor_id=task.created_by, action="agent_task_finished", entity_type="task", entity_id=task.id,
+                        project_id=project.id, task_id=task.id, details={"status": task.status}))
+        score = 1.0 if test_result.get("passed") else (0.45 if test_result.get("status") == "skipped" else 0.2)
         db.add(PerformanceEvaluation(task_id=task.id, score=score, dimensions={
-            "sandbox_tests": "passed" if test_result.get("passed") else "unavailable_or_failed",
+            "sandbox_tests": test_result.get("status", "not_run"),
             "correction_rounds": correction_round, "candidate_files": len(changes),
             "human_approval_required": bool(changes),
         }))
@@ -175,8 +171,13 @@ def run_task(task_id: str, memory: MemoryService | None = None) -> None:
         db.commit()
         if memory is not None:
             try:
-                memory.remember("episodic", f"Task: {task.title}\nRequest: {task.description[:2000]}\nOutcome: {task.result[:3000]}",
-                                {"user_id": task.created_by, "project_id": project.id, "task_id": task.id, "status": task.status})
+                # Keep the project row locked while writing cross-store memory. Deletion either
+                # waits and removes that memory, or wins first and prevents a stale reinsert.
+                with SessionLocal() as memory_gate:
+                    active_project = memory_gate.scalar(select(Project).where(Project.id == project.id).with_for_update())
+                    if active_project is not None:
+                        memory.remember("episodic", f"Task: {task.title}\nRequest: {task.description[:2000]}\nOutcome: {task.result[:3000]}",
+                                        {"user_id": project.owner_id, "project_id": project.id, "task_id": task.id, "status": task.status})
             except Exception as exc:
                 log.exception("Could not persist task lesson", extra={"task_id": task_id})
                 session = SessionLocal()
@@ -189,9 +190,13 @@ def run_task(task_id: str, memory: MemoryService | None = None) -> None:
         db.rollback()
         task = db.get(Task, task_id)
         if task:
-            task.status = "failed" if task.status != "cancelled" else "cancelled"
-            task.result = f"Execution stopped ({type(exc).__name__}). See task events for details."[:2000]
-            db.add(AgentEvent(task_id=task_id, kind="error", message=f"Agent execution failed ({type(exc).__name__}).", payload={}))
+            task.status = ("blocked" if isinstance(exc, ProviderUnavailable) else "failed") if task.status != "cancelled" else "cancelled"
+            safe_message = str(exc)[:500] if isinstance(exc, ProviderUnavailable) else f"Execution failed ({type(exc).__name__})."
+            failed_stage = (task.checkpoint or {}).get("_failure", {}).get("stage") or task.checkpoint_node or "runtime"
+            task.result = f"Task {task.status} at {failed_stage}: {safe_message}"[:2000]
+            db.add(AgentEvent(task_id=task_id, kind="error", message=task.result,
+                              payload={"stage": failed_stage, "error_type": type(exc).__name__,
+                                       "status": task.status}))
             if session_id:
                 session_row = db.get(AgentSession, session_id)
                 if session_row:

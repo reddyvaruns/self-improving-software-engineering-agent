@@ -13,8 +13,8 @@ class Registration(BaseModel):
 
 
 class Login(BaseModel):
-    email: str
-    password: str
+    email: str = Field(min_length=5, max_length=320)
+    password: str = Field(min_length=1, max_length=256)
 
 
 class TokenResponse(BaseModel):
@@ -31,6 +31,7 @@ class UserResponse(BaseModel):
     role: str
     active: bool
     created_at: datetime
+    updated_at: datetime
 
 
 class ProjectCreate(BaseModel):
@@ -38,9 +39,15 @@ class ProjectCreate(BaseModel):
     description: str = Field(default="", max_length=8000)
 
 
+class ProjectUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    description: str = Field(default="", max_length=8000)
+
+
 class ProjectResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
+    owner_id: str
     name: str
     description: str
     root_path: str
@@ -55,6 +62,7 @@ class TaskCreate(BaseModel):
 class TaskResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
+    created_by: str
     project_id: str
     title: str
     description: str

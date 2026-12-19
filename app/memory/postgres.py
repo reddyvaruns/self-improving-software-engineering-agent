@@ -21,6 +21,7 @@ class MemoryRepository(Protocol):
     def mark_indexed(self, record_id: UUID) -> None: ...
     def get_many(self, record_ids: list[UUID]) -> list[MemoryRecord]: ...
     def pending(self, limit: int = 100) -> list[MemoryRecord]: ...
+    def delete_project(self, user_id: str, project_id: str) -> list[UUID]: ...
 
 
 class PostgresMemoryRepository:
@@ -49,21 +50,9 @@ class PostgresMemoryRepository:
         return psycopg.connect(self._dsn, row_factory=dict_row)
 
     def initialize(self) -> None:
-        # Structured memory remains in PostgreSQL; vector search is delegated to Chroma.
+        """Validate the Alembic-managed memory table; never mutate schema at runtime."""
         with self._connection() as conn, conn.cursor() as cur:
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS agent_memories (
-                    id UUID PRIMARY KEY,
-                    memory_type TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-                    vector_status TEXT NOT NULL DEFAULT 'pending'
-                        CHECK (vector_status IN ('pending', 'indexed')),
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-                )
-            """)
-            cur.execute("CREATE INDEX IF NOT EXISTS ix_agent_memories_type_created ON agent_memories (memory_type, created_at DESC)")
+            cur.execute("SELECT id, memory_type, content, metadata, vector_status, created_at, updated_at FROM agent_memories LIMIT 0")
 
     def create_pending(self, memory_type: str, content: str, metadata: dict[str, Any]) -> MemoryRecord:
         record_id = uuid4()
@@ -103,6 +92,16 @@ class PostgresMemoryRepository:
             """, (limit,))
             rows = cur.fetchall()
         return [self._record(row) for row in rows]
+
+    def delete_project(self, user_id: str, project_id: str) -> list[UUID]:
+        with self._connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                DELETE FROM agent_memories
+                WHERE metadata->>'user_id' = %s AND metadata->>'project_id' = %s
+                RETURNING id
+            """, (user_id, project_id))
+            rows = cur.fetchall()
+        return [UUID(str(row[0] if not isinstance(row, dict) else row["id"])) for row in rows]
 
     @staticmethod
     def _record(row: Any) -> MemoryRecord:

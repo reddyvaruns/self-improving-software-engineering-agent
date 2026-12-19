@@ -151,7 +151,7 @@ def _run_test_run(test_run_id: str) -> None:
             test_run.output = "Associated task or project is missing."
             db.commit()
             return
-        task_id, owner_id, project_root = task.id, task.created_by, project.root_path
+        task_id, owner_id, project_id, project_root = task.id, project.owner_id, project.id, project.root_path
 
     project_path = Path(project_root)
     image, command = test_command(project_path)
@@ -172,7 +172,8 @@ def _run_test_run(test_run_id: str) -> None:
         db.add(AgentEvent(task_id=task_id, kind="manual_test_finished",
                           message=f"Manual test run {status}.", payload={"test_run_id": test_run.id, "status": status}))
         db.add(AuditLog(actor_id=owner_id, action="sandbox_tests_finished", entity_type="test_run",
-                        entity_id=test_run.id, details={"status": status, "duration_seconds": int(result.duration_seconds)}))
+                        entity_id=test_run.id, project_id=project_id, task_id=task_id,
+                        details={"status": status, "duration_seconds": int(result.duration_seconds)}))
         db.commit()
 
 

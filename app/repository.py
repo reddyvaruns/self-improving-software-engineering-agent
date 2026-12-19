@@ -32,6 +32,11 @@ def project_file(root: Path, relative: str) -> Path:
     if any(part in SKIP_PARTS or part in SKIP_NAMES for part in parts) or is_sensitive_path(parts):
         _http_error(403, "Access to this repository path is disabled")
     base = root.resolve(strict=True)
+    cursor = base
+    for part in parts:
+        cursor = cursor / part
+        if is_link_or_junction(cursor):
+            _http_error(400, "Repository path contains a symbolic link or junction")
     target = base.joinpath(*parts).resolve()
     if base != target and base not in target.parents:
         _http_error(400, "Repository path escapes the project root")
@@ -39,6 +44,101 @@ def project_file(root: Path, relative: str) -> Path:
     if any(part in SKIP_PARTS or part in SKIP_NAMES for part in resolved_parts) or is_sensitive_path(tuple(resolved_parts)):
         _http_error(403, "Access to this repository path is disabled")
     return target
+
+
+def _open_parent_fd(root: Path, parent_parts: tuple[str, ...], *, create: bool = False) -> int:
+    """Open a project directory chain without following links (POSIX)."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(root.resolve(strict=True), flags)
+    try:
+        for component in parent_parts:
+            try:
+                child = os.open(component, flags, dir_fd=descriptor)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                os.mkdir(component, dir_fd=descriptor)
+                child = os.open(component, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        return descriptor
+    except Exception:
+        os.close(descriptor)
+        raise
+
+
+def _open_project_file(root: Path, relative: str) -> int:
+    """Open a validated regular file, pinning each POSIX path component."""
+    path = project_file(root, relative)
+    parts = path.relative_to(root.resolve(strict=True)).parts
+    if os.name != "nt" and hasattr(os, "supports_dir_fd") and os.open in os.supports_dir_fd:
+        parent = _open_parent_fd(root, tuple(parts[:-1]))
+        try:
+            descriptor = os.open(parts[-1], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=parent)
+        finally:
+            os.close(parent)
+    else:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        # Revalidate after opening on platforms without directory-relative opens.
+        if project_file(root, relative) != path:
+            os.close(descriptor)
+            _http_error(400, "Repository path changed while opening the file")
+    if not __import__("stat").S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        _http_error(415, "Repository entry is not a regular file")
+    return descriptor
+
+
+def _atomic_write_project_file(root: Path, relative: str, content: bytes, operation_key: str) -> None:
+    parts = validate_relative_path(relative)
+    target = project_file(root, relative)
+    if os.name != "nt" and os.open in os.supports_dir_fd and os.replace in os.supports_dir_fd:
+        parent = _open_parent_fd(root, parts[:-1], create=True)
+        temp_name = f".agent-write-{operation_key}-{hashlib.sha256(relative.encode('utf-8')).hexdigest()[:16]}.tmp"
+        try:
+            descriptor = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                                 getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=parent)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp_name, parts[-1], src_dir_fd=parent, dst_dir_fd=parent)
+            os.fsync(parent)
+        finally:
+            try:
+                os.unlink(temp_name, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+            os.close(parent)
+    else:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        project_file(root, relative)
+        temp = target.parent / f".agent-write-{operation_key}-{hashlib.sha256(relative.encode('utf-8')).hexdigest()[:16]}.tmp"
+        descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                             getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        project_file(root, relative)
+        os.replace(temp, target)
+
+
+def _remove_project_file(root: Path, relative: str) -> None:
+    parts = validate_relative_path(relative)
+    target = project_file(root, relative)
+    if os.name != "nt" and os.open in os.supports_dir_fd and os.unlink in os.supports_dir_fd:
+        parent = _open_parent_fd(root, parts[:-1])
+        try:
+            try:
+                os.unlink(parts[-1], dir_fd=parent)
+            except FileNotFoundError:
+                pass
+        finally:
+            os.close(parent)
+    else:
+        project_file(root, relative)
+        target.unlink(missing_ok=True)
 
 
 def list_files(root: Path, *, limit: int = 1000) -> list[dict[str, int | str]]:
@@ -58,12 +158,17 @@ def list_files(root: Path, *, limit: int = 1000) -> list[dict[str, int | str]]:
 
 def read_file(root: Path, relative: str) -> str:
     path = project_file(root, relative)
-    if not path.is_file():
-        _http_error(404, "File not found")
-    if path.stat().st_size > 1_000_000:
-        _http_error(413, "File is too large to preview")
     try:
-        return path.read_text(encoding="utf-8")
+        descriptor = _open_project_file(root, relative)
+        with os.fdopen(descriptor, "rb") as stream:
+            if os.fstat(stream.fileno()).st_size > 1_000_000:
+                _http_error(413, "File is too large to preview")
+            content = stream.read(1_000_001)
+            if len(content) > 1_000_000:
+                _http_error(413, "File is too large to preview")
+            return content.decode("utf-8")
+    except FileNotFoundError:
+        _http_error(404, "File not found")
     except UnicodeError:
         _http_error(415, "File is not UTF-8 text")
 
@@ -72,7 +177,12 @@ def change_diff(root: Path, files: dict[str, str]) -> str:
     output: list[str] = []
     for relative, content in files.items():
         target = project_file(root, relative)
-        before = target.read_text(encoding="utf-8").splitlines(keepends=True) if target.exists() else []
+        if target.exists():
+            descriptor = _open_project_file(root, relative)
+            with os.fdopen(descriptor, "rb") as stream:
+                before = stream.read().decode("utf-8").splitlines(keepends=True)
+        else:
+            before = []
         after = content.splitlines(keepends=True)
         output.extend(difflib.unified_diff(before, after, fromfile="a/" + relative, tofile="b/" + relative))
     return "".join(output)[:100_000]
@@ -88,7 +198,18 @@ def _cleanup_approval_temps(root: Path, files: dict[str, str], snapshot_name: st
         target = project_file(root, relative)
         temporary = _approval_temp_path(target, snapshot_name, relative)
         try:
-            temporary.unlink(missing_ok=True)
+            parts = validate_relative_path(relative)
+            if os.name != "nt" and os.open in os.supports_dir_fd and os.unlink in os.supports_dir_fd:
+                parent = _open_parent_fd(root, parts[:-1], create=False)
+                try:
+                    os.unlink(temporary.name, dir_fd=parent)
+                except FileNotFoundError:
+                    pass
+                finally:
+                    os.close(parent)
+            else:
+                project_file(root, relative)
+                temporary.unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -151,7 +272,9 @@ def apply_approved_files(root: Path, files: dict[str, str], backup_root: Path, t
             if target.exists():
                 backup = snapshot / relative
                 backup.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(target, backup)
+                descriptor = _open_project_file(base, relative)
+                with os.fdopen(descriptor, "rb") as source, backup.open("wb") as destination:
+                    shutil.copyfileobj(source, destination, length=64 * 1024)
         operation_temp = snapshot / "operation.sha256.tmp"
         operation_temp.write_text(digest, encoding="ascii")
         os.replace(operation_temp, digest_path)
@@ -159,16 +282,7 @@ def apply_approved_files(root: Path, files: dict[str, str], backup_root: Path, t
         manifest_temp.write_text(json.dumps(manifest), encoding="utf-8")
         os.replace(manifest_temp, manifest_path)
         for relative, content in files.items():
-            target = project_file(base, relative)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            temporary_file = _approval_temp_path(target, snapshot.name, relative)
-            descriptor = os.open(temporary_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
-                                 getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(content.encode("utf-8"))
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary_file, target)
+            _atomic_write_project_file(base, relative, content.encode("utf-8"), snapshot.name)
         return snapshot
     except Exception:
         if manifest_path.is_file():
@@ -196,7 +310,6 @@ def restore_snapshot(root: Path, snapshot: Path) -> None:
         if existed:
             if not backup.is_file():
                 raise ValueError("Snapshot file is missing")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(backup, target)
+            _atomic_write_project_file(base, relative, backup.read_bytes(), snapshot.name)
         elif target.exists():
-            target.unlink()
+            _remove_project_file(base, relative)

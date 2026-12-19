@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
+from sqlalchemy import delete, text
 from sqlalchemy import select
 from datetime import datetime, timedelta, timezone
 
@@ -16,9 +16,9 @@ from . import models  # noqa: F401 - registers all ORM tables on Base metadata
 from .api.routes import router
 from .cache import connect_redis, redis_health
 from .config import settings
-from .db import Base, SessionLocal, engine
+from .db import SessionLocal, engine
 from .memory.factory import build_memory_service
-from .models import Role, WorkerHeartbeat
+from .models import RevokedToken, Role, WorkerHeartbeat
 
 
 logging.basicConfig(
@@ -33,23 +33,26 @@ async def lifespan(app: FastAPI):
     app.state.db_ready = False
     app.state.redis_ready = False
     app.state.memory = None
-    # Local fallback for first boot. Alembic is also provided for repeatable deployment.
+    app.state.approval_recovery_ready = False
+    # Alembic is the only schema authority. Application startup only verifies and seeds data.
     try:
-        Base.metadata.create_all(engine)
         with SessionLocal() as db:
             db.execute(text("SELECT 1"))
-            for name, description in (("admin", "System administrator and project owner"),
-                                     ("engineer", "Project engineer"),
-                                     ("reviewer", "Authorized code-change reviewer")):
-                if db.get(Role, name) is None:
-                    db.add(Role(name=name, description=description))
+            if db.get(Role, "engineer") is None:
+                db.add(Role(name="engineer", description="Standard user"))
+            db.execute(delete(RevokedToken).where(RevokedToken.expires_at <= datetime.now(timezone.utc)))
             db.commit()
         app.state.db_ready = True
+        from .approval_operations import pending_approval_operation_count, recover_pending_approval_operations
+        recover_pending_approval_operations()
+        app.state.approval_recovery_ready = pending_approval_operation_count() == 0
+        if not app.state.approval_recovery_ready:
+            log.error("Approval filesystem recovery has pending operations")
     except Exception as exc:
         log.error("Database startup check failed (%s)", type(exc).__name__)
     app.state.redis = connect_redis()
     app.state.redis_ready = app.state.redis is not None
-    if app.state.db_ready:
+    if app.state.db_ready and settings.memory_enabled:
         try:
             # Recovery is serialized by the dedicated worker; API replicas only read memory.
             app.state.memory = build_memory_service(recover_pending=False)
@@ -124,10 +127,12 @@ def ready():
         log.warning("Worker readiness query failed (%s)", type(exc).__name__)
     worker_ok = bool(worker and worker.status == "ready" and
                      worker.last_seen >= datetime.now(timezone.utc) - timedelta(seconds=30))
-    ready_state = db_ok and redis_ok and memory_ok and worker_ok
+    approval_recovery_ok = bool(getattr(app.state, "approval_recovery_ready", False))
+    ready_state = db_ok and redis_ok and memory_ok and worker_ok and approval_recovery_ok
     return JSONResponse(status_code=200 if ready_state else 503, content={
         "status": "ready" if ready_state else "degraded",
         "checks": {"postgres": db_ok, "redis": redis_ok, "worker": worker_ok,
                    "docker_sandbox": bool(worker and worker.sandbox_ready),
+                   "approval_recovery": approval_recovery_ok,
                    "memory": memory_ok, "memory_detail": "Chroma/embedding configured" if memory_ok else "not ready"},
     })

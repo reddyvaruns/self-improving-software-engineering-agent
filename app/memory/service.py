@@ -29,16 +29,25 @@ class MemoryService:
         self.repository.mark_indexed(record.id)
         return MemoryRecord(**{**record.__dict__, "vector_status": "indexed"})
 
-    def search(self, query: str, *, limit: int = 5, user_id: str | None = None) -> list[MemorySearchResult]:
+    def search(self, query: str, *, limit: int = 5, user_id: str | None = None,
+               project_id: str | None = None) -> list[MemorySearchResult]:
         hits = self.vector_index.query(query, limit=limit, minimum_similarity=self.minimum_similarity,
-                                       user_id=user_id)
+                                       user_id=user_id, project_id=project_id)
         records = self.repository.get_many([record_id for record_id, _ in hits])
-        by_id = {record.id: record for record in records}
+        by_id = {record.id: record for record in records
+                 if (user_id is None or record.metadata.get("user_id") == user_id)
+                 and (project_id is None or record.metadata.get("project_id") == project_id)}
         return [
             MemorySearchResult(record=by_id[record_id], similarity=score)
             for record_id, score in hits
             if record_id in by_id
         ]
+
+    def delete_project(self, user_id: str, project_id: str) -> int:
+        """Delete canonical records first, then remove their now-unresolvable vector IDs."""
+        record_ids = self.repository.delete_project(user_id, project_id)
+        self.vector_index.delete(record_ids)
+        return len(record_ids)
 
     def recover_pending_vectors(self, *, limit: int = 100) -> int:
         """Retry records committed before an interrupted vector-index operation."""

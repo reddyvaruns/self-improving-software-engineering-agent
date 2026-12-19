@@ -1,5 +1,34 @@
 # Master Prompt Implementation Audit
 
+## Current completion assessment (2026-12-19)
+
+### Verified
+
+- Backend suite: **69 passed, 2 skipped, 20 subtests passed**; frontend: **2 passed**; TypeScript and Vite production build passed.
+- Workflow now has seven specialist modules, orchestrator/execution/checkpoint managers, validated structured outputs, required documentation gating, and a fail-closed code-review gate before owner approval.
+- Independent workflow observer consumes persisted events with a durable cursor and idempotent incident creation. Migration `0009` adds its cursor table; Compose observer has no Docker socket mount.
+- UI reflects the authenticated role and polls actual API readiness.
+- Docker live workflow acceptance passed for a synthetic SQLite project using the real Docker sandbox and owner approval/apply/snapshot/rollback flow.
+- Docker Engine 29.10.2 and Compose config validation were available; no Compose stack was started. `.env` was unchanged.
+
+### Incomplete / not verified
+
+- No complete self-improvement proposal/evaluation/version lifecycle: root-cause proposal generation, isolated repair workspace, regression-baseline evaluator, promotion, rollout versioning, and improvement rollback are absent. Existing evidence counts and incident capture are groundwork only.
+- Full live PostgreSQL migration and authenticated production API flow were not run in this turn. SQLite cannot validate PostgreSQL JSONB migration syntax. The Docker acceptance test used temporary SQLite and deterministic provider behavior, not live Groq.
+- The full frontend product journey is not implemented/tested in browser; several API functions still lack screens. Token/cost/duration performance metrics and memory expiration/dedup/feedback/usefulness lifecycle remain open.
+- Compose services were not started; service wiring, live observer health, volume behavior, and shutdown remain unverified.
+- Host-dependent real symlink/junction test remains skipped.
+
+### Prioritized remaining plan
+
+1. Implement the self-improvement lifecycle end to end: verified incident evidence → bounded proposal → isolated repair → regression evaluation → owner-governed promotion → version and rollback records. Keep proposals inert until explicitly approved.
+2. Complete production database acceptance: run migrations `0001`–`0009` against PostgreSQL, then exercise authenticated task creation, worker execution, review, approval/rejection, apply, audit, and rollback.
+3. Complete the user-facing task/project/approval/memory/audit/analytics flows and browser-to-API E2E tests; make UI actions match backend authorization.
+4. Add measured token/cost/duration and task-quality reporting; finish memory expiration, deduplication, deletion, feedback/usefulness evaluation, and evidence provenance.
+5. Start and validate the Compose stack with existing PostgreSQL/Redis, confirm observer and worker health/socket boundaries, then test restart recovery and graceful shutdown. Repeat filesystem-link escape checks on a link-capable host.
+
+These findings supersede conflicting earlier totals/status statements in the historical sections below.
+
 ## Audit conclusion
 
 The workspace contains a meaningful full-stack implementation, but it is not a completed or verified delivery of the master prompt. This audit treats source code as implementation evidence, unit/contract tests as narrow behavior evidence, and live integrations only as verified when actually run. A route, UI page, adapter, or Compose declaration alone is not evidence of an operational integration.
@@ -172,3 +201,35 @@ The audit covered the original master prompt at `C:/Users/Varunreddy/.codex/atta
 - Memory: `app/memory/chroma.py`, `app/memory/postgres.py`, `app/memory/service.py`, `app/memory/providers.py`, `app/memory/factory.py`.
 - Frontend/deployment: `frontend/src/App.tsx`, `frontend/src/api.ts`, `frontend/package.json`, `docker-compose.yml`, `docker-compose.local-infra.yml`, `Dockerfile.backend`, `Dockerfile.frontend`.
 - Tests/environment: `tests/`, `ENVIRONMENT_ASSESSMENT.md`, `IMPLEMENTATION_CHECKLIST.md`.
+
+## Remediation follow-up verification (2026-12-18)
+
+This dated addendum supersedes conflicting earlier statements above where noted. It records the present workspace/session rather than assuming services stayed available from the Phase 2 session.
+
+### Phase results
+
+- **Phase 1 — partially implemented; end-to-end acceptance blocked.** Provider retry/error handling, structured output validation, lifecycle outcomes, checkpointing and approval test gates are in source and covered by regressions. The full calculator task was not completed: a real Groq run reached analysis/planning/generation, but current Docker Engine access failed before sandbox execution. No sandbox pass, review or approval request was recorded. No fabricated candidate output was applied.
+- **Phase 2 — implemented with bounded verification.** Durable `ApprovalOperation` journaling/recovery and unique decisions are implemented. Recovery unit tests pass. A prior live PostgreSQL route concurrency test produced exactly one committed approval/application and one 409. Fault-injection/process termination on real PostgreSQL remains unverified.
+- **Phase 3 — implemented with platform test limitation.** Bootstrap serialization, revoked-token lifecycle, cross-project denial and no-follow filesystem behavior are implemented and covered by tests. The host denies creating real links, so symlink/junction escape tests remain skipped; a race with an attacker replacing a checked parent is not proven on Windows.
+- **Phase 4 — code verified; live deployment blocked.** Application and memory repository no longer perform startup schema DDL; Alembic is authoritative. Full backend suite passes. Compose config parses (`docker compose config --quiet`, exit 0), and only the worker declares the Docker socket. Current `docker info` fails to connect to `npipe:////./pipe/dockerDesktopLinuxEngine`; current Engine/Compose execution is not verified. Prior Phase 2 Docker worker success/timeout/resource/cleanup evidence remains historical and does not cover the newly changed tar-based worker transfer.
+- **Phase 5 — implementation partial; verification blocked.** All package versions are pinned to the exact lockfile-resolved versions, lockfile v3 root dependencies match, and frontend Docker build now uses `npm ci`. Login success/failure tests were added. The post-change `npm ci` failed unlinking a Windows Rolldown native module with EPERM. A separate offline install stopped for uncached `xmlchars`; registry retry did not complete. The prior single Vitest test and production build predate the changes and do not validate this result. Browser E2E remains absent.
+- **Phase 6 — reviewed; product gaps remain.** PostgreSQL is canonical memory; Chroma performs semantic search, with metadata linking vectors to PostgreSQL UUID/user/project. Prior live restart persistence and user filtering passed. Runtime task memory retrieval logs IDs/scores and stage/model/provider details are recorded. Memory deletion/expiration/deduplication/feedback-based evaluation, measured improvement, LLM usage/cost metrics, and connected healthcare defect-fixing workflow remain absent or incomplete.
+
+### Current regression and environment results
+
+- `\.venv\Scripts\python.exe -m pytest -q` — **54 passed, 1 skipped, 20 subtests passed**. The skip is the host-blocked real symlink/junction case.
+- `docker compose config --quiet` — **passed** (configuration parse only; no containers started).
+- `docker info --format '{{.ServerVersion}}'` — **failed** because Docker Desktop's Linux Engine named pipe was absent. No current container-execution claim is made.
+- Frontend tests/build — **not run successfully after Phase 5 edits** because dependency installation failed as described above.
+- `.env` was not modified and no secret values were printed.
+
+### Newly modified implementation and documentation
+
+- `app/agent/providers.py`, `app/agent/graph.py`, `app/agent/runtime.py`: provider resilience, response validation and truthful task/stage outcomes.
+- `app/approval_operations.py`, `app/api/routes.py`, `app/models.py`, migrations `0003`–`0005`: recoverable approvals, serialization/bootstrap and revoked tokens.
+- `app/repository.py`, `app/security.py`, `app/api/deps.py`: filesystem and auth hardening.
+- `app/main.py`, `app/memory/postgres.py`: migration-only schema authority and memory schema validation.
+- `app/sandbox.py`: secure Docker-only execution and worker-side archive transfer (latest transfer path not live-tested in this session).
+- `frontend/package.json`, `frontend/package-lock.json`, `Dockerfile.frontend`, `frontend/src/App.test.tsx`: pinned reproducible dependency configuration and login regression coverage (latest frontend test/build blocked).
+- `tests/`: provider/workflow/approval/security/sandbox regression coverage, including repaired test-module isolation in `test_approval_decision_constraint.py`.
+- `README.md`, `docs/DATABASE.md`, `docs/DEPLOYMENT.md`, `IMPLEMENTATION_CHECKLIST.md`: updated setup and phase status.

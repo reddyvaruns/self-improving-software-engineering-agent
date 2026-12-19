@@ -67,6 +67,22 @@ services:
     restart: unless-stopped
     networks: [agent_private]
 
+  observer:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "app.workflow_observer.worker"]
+    env_file: .env
+    environment:
+      APP_DATABASE_HOST: ${APP_DATABASE_HOST:-host.docker.internal}
+      APP_REDIS_HOST: ${APP_REDIS_HOST:-host.docker.internal}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      backend: { condition: service_healthy }
+    restart: unless-stopped
+    networks: [agent_private]
+
   chromadb:
     image: chromadb/chroma:1.5.3
     volumes:

@@ -1,5 +1,7 @@
 # Implementation checklist and progress
 
+> **Current status (2026-12-19):** The latest full backend suite passed (69 passed, 2 skipped, 20 subtests); frontend passed (2 tests) and its production build passed. Compose config parses, but the stack is not running. The dated completion addendum below records current open work and supersedes earlier totals.
+
 This checklist tracks the master build prompt in `Pasted text.txt`. Statuses reflect work performed in this workspace; unchecked items have not been implemented or verified.
 
 ## 0. Environment discovery
@@ -79,3 +81,73 @@ This checklist tracks the master build prompt in `Pasted text.txt`. Statuses ref
 ## Current progress
 
 Phase 2 live checks completed where this host allowed. `.env` was not edited and no credentials were printed. PostgreSQL migration/auth, Redis app integration, Groq auth/model listing, Chroma persistence, PostgreSQL approval concurrency, real Docker worker execution/timeout/resource settings, live FastAPI readiness, and production frontend build passed. Docker Compose and browser E2E remain unverified; one real filesystem-link test is skipped due host restrictions. Latest backend suite: 38 passed, 1 skipped, 14 subtests passed. The Chroma test service runs at `127.0.0.1:8001` on `engineering_agent_chroma`; port 8000 is free for the API. See `IMPLEMENTATION_AUDIT.md`, `ENVIRONMENT_ASSESSMENT.md`, and module docs.
+
+## Follow-on remediation progress (2026-12-18)
+
+### Phase 1 — Agent execution reliability
+
+- [x] Bounded transient-only Groq retry policy, safe diagnostics, malformed/empty response rejection, and structured generation validation implemented with mocked-provider regressions.
+- [x] Graph stage outcomes distinguish failure, blocked, skipped and completion; test availability and approval gates are truthful.
+- [x] Full backend suite after remediation: **54 passed, 1 skipped, 20 subtests passed**.
+- [ ] Master-prompt live calculator acceptance through Groq, real Docker candidate testing, and resulting approval request: **not complete**. Groq generation reached the worker workflow, but the current Docker Engine named pipe is unavailable, so no sandbox result/approval was produced.
+
+### Phase 2 — Approval and filesystem integrity
+
+- [x] Durable approval operation state, idempotent application, startup recovery, and PostgreSQL locking/unique decisions are implemented.
+- [x] SQLite recovery tests pass; previously recorded live PostgreSQL concurrency produced one application and one 409.
+- [~] Process interruption between filesystem application and PostgreSQL finalization is covered by recovery simulation; forced process-kill and database fault injection against live PostgreSQL remain unverified.
+
+### Phase 3 — Security hardening
+
+- [x] Atomic administrator bootstrap, token revocation/logout, password/JWT input validation, cross-project access regressions, and filesystem no-follow protections are implemented.
+- [~] Existing security regressions pass. Real Windows symlink/junction escape remains skipped because link creation is denied by this host; concurrent filesystem replacement is not live-race-tested.
+
+### Phase 4 — Infrastructure reliability
+
+- [x] Removed application-startup `Base.metadata.create_all`; PostgreSQL memory adapter now validates the Alembic-managed table and performs no runtime DDL.
+- [x] `docker compose config --quiet` passed. Compose declares Docker socket only on the worker; worker claim, heartbeat, stale task/test requeue and shutdown code reviewed.
+- [~] Docker Engine currently fails to connect at `npipe:////./pipe/dockerDesktopLinuxEngine`. Compose deployment, service-to-service health, graceful shutdown and current worker-container execution are blocked. Prior live Engine tests are historical evidence from the earlier environment session, not proof for current changes.
+- [x] Backend suite: **54 passed, 1 skipped, 20 subtests passed**.
+
+### Phase 5 — Frontend reliability
+
+- [x] Replaced `latest` dependencies with exact versions already resolved in the v3 lockfile; lockfile regenerated offline; Dockerfile now runs `npm ci`.
+- [x] Added component tests for login error handling/no session creation and successful login/token persistence/dashboard loading.
+- [ ] Tests/build after these changes are **blocked/unverified**: local `npm ci` failed unlinking a Windows native Rolldown module (`EPERM`); offline isolated install lacks cached `xmlchars`; registry install did not complete. The prior Vite build and single test predate these latest frontend changes.
+- [ ] Browser E2E, complete project/task/approval user journey, and frontend-to-running-backend verification remain unverified.
+
+### Phase 6 — Memory, observability and product completeness
+
+- [x] Reviewed PostgreSQL canonical memory, Chroma semantic retrieval, user-scoped search metadata, task retrieval events, restart-persistence evidence and synthetic healthcare separation.
+- [~] Chroma and PostgreSQL restart persistence and user filtering passed in the earlier live integration session; this turn did not repeat those external-service checks.
+- [ ] Memory deletion/expiration/deduplication and feedback-based measurable learning are not implemented. Do not describe memory storage alone as self-improvement.
+- [~] Task stage/provider/model/status and safe diagnostics are persisted; performance measurements, LLM cost/token usage and a connected healthcare defect-correction flow remain incomplete.
+
+### Current turn environment evidence
+
+- [x] `.env` was not modified or printed. `docker compose config --quiet` returned 0.
+- [x] Latest full backend test run: **54 passed, 1 skipped, 20 subtests passed in 22.07s**.
+- [ ] Frontend npm test/build could not run after the attempted clean dependency install; see Phase 5 above.
+- [ ] Docker Engine API is unavailable through the Docker Desktop named pipe in this session. Exact local verification commands are in `docs/DEPLOYMENT.md` and `execution.md`.
+
+## Completion work update (2026-12-19)
+
+### Architecture and workflow
+
+- [x] Added modular `EngineeringOrchestrator` and `ExecutionManager`, typed workflow state, routing and checkpoint management; retained `app.agent.graph` as a compatibility import surface.
+- [x] Split the workflow into seven explicit specialists: requirement analysis, repository analysis, planning, code generation, testing, code review, and documentation.
+- [x] Added structured-output/path validation and fail-closed review behavior. Critical/high review findings, invalid output, missing required docs, or unavailable required review prevent owner approval. Owner approval still gates all project writes.
+- [x] Added independent durable workflow observer cursor/worker, idempotent incident consumption, migration `0009`, and Compose observer service without Docker socket.
+- [x] Updated frontend role display and live readiness indicator; tests cover both.
+- [~] The complete self-improvement lifecycle is not implemented: evidence counts and incident capture exist, but there is no root-cause proposal evaluator, isolated repair workspace, regression-baseline promotion, versioned improvement rollout, or rollback lifecycle.
+- [~] Product gaps remain in full frontend route coverage, cost/token/performance reporting, memory expiration/dedup/feedback, and healthcare defect-correction end-to-end flow.
+
+### Verification (2026-12-19)
+
+- [x] Full backend suite: **69 passed, 2 skipped, 20 subtests passed**. Skips include host-dependent symlink coverage and opt-in live Docker E2E.
+- [x] Focused specialist/observer/checkpoint/API workflow suite: **23 passed, 10 subtests passed**.
+- [x] Frontend Vitest: **2 passed**; TypeScript check and Vite production build passed.
+- [x] Docker Engine 29.10.2 was reachable with escalated access; `docker compose config --quiet` passed. Compose services were not started; `docker compose ps --all` was empty. Existing Chroma container was left untouched.
+- [x] Opt-in live workflow test completed successfully: synthetic project/task, worker claim, Docker sandbox, owner approval, apply, snapshot and rollback. It uses temporary SQLite and deterministic calculator data; it is not a live Groq/PostgreSQL production acceptance run.
+- [~] Alembic migrations were not applied to PostgreSQL in this turn. SQLite cannot execute migration `0001` because it uses PostgreSQL JSONB; no live database schema was changed.
+- [x] `.env` and existing workspace edits/data were preserved; no credential values were printed.

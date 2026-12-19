@@ -12,14 +12,19 @@ from app.sandbox import DockerSandbox
 
 
 FAKE_DOCKER = r'''
-import json, os, sys, time
+import io, json, os, sys, tarfile, time
 args = sys.argv[1:]
 with open(os.environ["FAKE_DOCKER_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps(args) + "\n")
 if args[0] == "info" or args[:2] == ["image", "inspect"]:
     raise SystemExit(0)
 if args[0] == "exec":
-    if any(".agent-sandbox-ready" in arg for arg in args):
+    if "-i" in args:
+        data = sys.stdin.buffer.read()
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+            names = archive.getnames()
+            assert "test_example.py" in names
+            assert all(member.isfile() for member in archive.getmembers())
         raise SystemExit(0)
     mode = os.environ.get("FAKE_DOCKER_MODE", "success")
     if mode == "output":
@@ -68,9 +73,10 @@ class DockerSandboxLifecycleTests(unittest.TestCase):
                        "--memory-swap", "--cpus", "--cap-drop", "ALL", "--security-opt",
                        "no-new-privileges:true", "--user", "65534:65534"):
             self.assertIn(option, create)
-        mount = create[create.index("--mount") + 1]
-        self.assertIn("target=/input,readonly", mount)
-        self.assertIn("cp -a /input/. /workspace/", create[-1])
+        self.assertNotIn("--mount", create)
+        self.assertIn("/workspace:rw,nosuid,nodev,size=512m,uid=65534,gid=65534,mode=1777", create)
+        transfer = next(call for call in calls if call[:3] == ["exec", "-i", next(arg for arg in create if arg.startswith("agent-run-"))])
+        self.assertIn("python", transfer)
         self.assertFalse(any(call and call[0] == "cp" for call in calls))
         self.assertTrue(any(call[:3] == ["rm", "--force", next(arg for arg in create if arg.startswith("agent-run-"))]
                              for call in calls))

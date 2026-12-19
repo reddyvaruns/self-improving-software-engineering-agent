@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, event, inspect, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -148,6 +148,10 @@ class ModelCall(Base):
     operation: Mapped[str] = mapped_column(String(80))
     succeeded: Mapped[bool] = mapped_column(Boolean)
     duration_ms: Mapped[int] = mapped_column(Integer)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     error_type: Mapped[str] = mapped_column(String(120), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, index=True)
 
@@ -293,6 +297,68 @@ class WorkflowObserverCursor(Base):
     worker_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     last_event_id: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
+
+
+class ImprovementProposal(Base):
+    """Internal Forge proposal; candidate payload is never exposed by read APIs."""
+    __tablename__ = "improvement_proposals"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    status: Mapped[str] = mapped_column(String(32), index=True)
+    category: Mapped[str] = mapped_column(String(64), index=True)
+    root_cause: Mapped[dict] = mapped_column(JSON, default=dict)
+    evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    candidate_changes: Mapped[dict] = mapped_column(JSON, default=dict)
+    baseline_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    candidate_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    benchmark: Mapped[dict] = mapped_column(JSON, default=dict)
+    comparison: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    reviewed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    reviewer_decision: Mapped[str] = mapped_column(String(24), default="pending")
+    reviewer_note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
+
+
+class AgentVersion(Base):
+    """Immutable internal agent prompt/config snapshot, separate from user code versions."""
+    __tablename__ = "forge_agent_versions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    version_number: Mapped[int] = mapped_column(Integer, unique=True)
+    proposal_id: Mapped[str | None] = mapped_column(ForeignKey("improvement_proposals.id", ondelete="SET NULL"), nullable=True, unique=True)
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    snapshot_sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    approved_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+@event.listens_for(AgentVersion, "before_update")
+def _prevent_agent_version_mutation(_mapper, _connection, target: AgentVersion) -> None:
+    state = inspect(target)
+    immutable = ("version_number", "proposal_id", "snapshot", "snapshot_sha256", "created_at")
+    if any(state.attrs[name].history.has_changes() for name in immutable):
+        raise ValueError("Forge agent versions are immutable")
+
+
+class AgentRuntimeState(Base):
+    __tablename__ = "forge_agent_runtime_state"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default="primary")
+    active_version_id: Mapped[str | None] = mapped_column(ForeignKey("forge_agent_versions.id", ondelete="RESTRICT"), nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
+
+
+class ImprovementDeployment(Base):
+    __tablename__ = "forge_agent_deployments"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    proposal_id: Mapped[str] = mapped_column(ForeignKey("improvement_proposals.id", ondelete="CASCADE"), index=True)
+    target_version_id: Mapped[str] = mapped_column(ForeignKey("forge_agent_versions.id", ondelete="RESTRICT"))
+    previous_version_id: Mapped[str | None] = mapped_column(ForeignKey("forge_agent_versions.id", ondelete="RESTRICT"), nullable=True)
+    state: Mapped[str] = mapped_column(String(24), index=True)
+    initiated_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    error: Mapped[str] = mapped_column(String(240), default="")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class HealthcarePatient(Base):

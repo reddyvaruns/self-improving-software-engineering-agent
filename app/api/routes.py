@@ -361,6 +361,8 @@ def model_calls(db: Session = Depends(get_db), user: User = Depends(current_user
     rows = db.scalars(select(ModelCall).where(ModelCall.task_id.in_(owned_tasks)).order_by(ModelCall.created_at.desc()).limit(limit))
     return [{"id": r.id, "task_id": r.task_id, "provider": r.provider, "model": r.model,
              "operation": r.operation, "succeeded": r.succeeded, "duration_ms": r.duration_ms,
+             "prompt_tokens": r.prompt_tokens, "completion_tokens": r.completion_tokens,
+             "total_tokens": r.total_tokens, "cost_usd": r.cost_usd,
              "error_type": r.error_type, "created_at": r.created_at.isoformat()} for r in rows]
 
 

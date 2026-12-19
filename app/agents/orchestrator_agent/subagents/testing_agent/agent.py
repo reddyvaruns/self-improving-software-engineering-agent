@@ -7,6 +7,7 @@ from typing import Any
 from .....agent.providers import ChatProvider, LocalPlanningFallback, ProviderUnavailable
 from .....sandbox import DockerSandbox
 from .....redaction import redact_sensitive
+from .....self_improvement.runtime import active_prompt
 from .....testing import test_command
 from .....agents.shared.output_validation import parse_json, safe_files
 from .....agents.shared.outputs import TestingOutput
@@ -53,7 +54,7 @@ def run(project_root: str, request: str, candidate_files: dict[str, str], sandbo
                   + redact_sensitive("\n".join(f"--- {name} ---\n{content[:10000]}" for name, content in candidate_files.items())))
         try:
             generated_tests = safe_files(parse_json(provider.complete(
-                SYSTEM_PROMPT, prompt)))
+                active_prompt("testing.system_prompt", SYSTEM_PROMPT), prompt)))
             if not generated_tests or any(not _is_test(path) or Path(path).suffix.lower() not in {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"} for path in generated_tests):
                 raise ValueError("Testing agent did not return valid test file paths")
         except (ProviderUnavailable, ValueError, TypeError) as exc:

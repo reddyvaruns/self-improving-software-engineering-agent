@@ -1,5 +1,24 @@
 # Environment assessment
 
+## Advanced self-improvement validation (2026-12-19)
+
+- **Implemented:** A fixed eight-category engineering task catalog, paired identical-input provider-output replay for specialist prompt candidates, hashed dataset/input recording in proposal benchmark JSON, quality/completion comparison, and critical-defect promotion blocking.
+- **Unit tested:** Backend 88 passed, 2 skipped, 20 subtests passed; frontend 4 passed; TypeScript/Vite build passed. Replay tests use a deterministic synthetic fixture provider, not live model output.
+- **Live environment verified:** Alembic reports PostgreSQL 19 head `0011_model_usage_metrics`; `GET /health/ready` returned ready and reported PostgreSQL, Redis, worker, Docker sandbox, approval recovery, and memory ready. `FORGE_IMPROVEMENT_APPROVER_IDS` is not set in the current backend process.
+- **Not live/integration verified:** No external provider replay, proposal approval, deployment, crash recovery, or rollback was executed against the live PostgreSQL service during this increment. Existing lifecycle unit tests cover these paths with a temporary SQLite test database; that does not count as PostgreSQL lifecycle integration.
+- **Not implemented:** Source-code candidate workspace, routing/LangGraph/tool source changes, actual isolated repository task replay/tests, monitoring-triggered rollback, and source artifact deployment. The paired replay labels itself as contract-only and leaves unavailable metrics null. No performance/statistical improvement is claimed.
+- **Approver setup:** Authenticate as the intended reviewer and inspect `GET /api/v1/auth/me` for that account's `id` or `email`. Configure the exact ID/email in the backend's runtime/hosting environment variable `FORGE_IMPROVEMENT_APPROVER_IDS` (comma-separated for multiple reviewers), then restart the backend. `.env` was not changed, and no account identifiers or secrets are included here.
+
+## Internal self-improvement milestone validation (2026-12-19)
+
+- Configured PostgreSQL 19 reported Alembic head `0008_agent_incidents` before the milestone. Additive migrations `0009_workflow_observer_cursor`, `0010_forge_improvement_lifecycle`, and `0011_model_usage_metrics` applied successfully; head is now `0011_model_usage_metrics`.
+- The four lifecycle tables are present in PostgreSQL: `improvement_proposals`, `forge_agent_versions`, `forge_agent_runtime_state`, and `forge_agent_deployments`. Baseline version 1 was initialized. No existing user/project/task rows were reset.
+- Live API exposed `/api/v1/improvements/overview` and returned HTTP 200 for an authenticated read; active version metadata was present and candidate prompt contents were not returned. Read-only anonymous access returned HTTP 401.
+- `FORGE_IMPROVEMENT_APPROVER_IDS` is unset, so proposal scan/approval/deployment are blocked by design. `.env` was not edited. Configure authorized account IDs/emails in the runtime environment to enable human controls.
+- No external model completion or benchmark run was made against the configured provider. Lifecycle unit/integration tests use deterministic test providers and do not represent real model performance.
+- Final suites: backend **86 passed, 2 skipped, 20 subtests passed**; frontend **4 passed**; frontend TypeScript/Vite production build passed.
+- Live `/health/ready` continued to return `200 ready`; authenticated improvement overview returned `200`, active version 1, and no prompt contents. Anonymous overview access returned `401`.
+
 ## Current verification update (2026-12-19)
 
 - Backend full suite: **69 passed, 2 skipped, 20 subtests passed**. Frontend Vitest: **2 passed**; TypeScript/Vite production build passed.

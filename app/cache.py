@@ -14,9 +14,10 @@ log = logging.getLogger(__name__)
 _redis = None
 _local_login: dict[str, tuple[int, float]] = {}
 _login_lock = threading.Lock()
+_redis_lock = threading.Lock()
 
 
-def connect_redis():
+def _connect_redis_locked():
     global _redis
     try:
         import redis
@@ -30,12 +31,31 @@ def connect_redis():
         return None
 
 
+def connect_redis():
+    """Create the shared Redis client from the configured application URL."""
+    with _redis_lock:
+        return _connect_redis_locked()
+
+
 def redis_health() -> bool:
+    global _redis
     try:
-        return bool(_redis and _redis.ping())
+        with _redis_lock:
+            if _redis is None:
+                # Redis may start after the API. Retry through the same factory
+                # used by application features instead of leaving readiness stale.
+                return _connect_redis_locked() is not None
+            return bool(_redis.ping())
     except Exception as exc:
         log.warning("Redis health check failed (%s)", type(exc).__name__)
-        return False
+        with _redis_lock:
+            client, _redis = _redis, None
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    log.debug("Failed to close unavailable Redis client")
+            return _connect_redis_locked() is not None
 
 
 def publish_task_event(task_id: str, event: dict) -> bool:

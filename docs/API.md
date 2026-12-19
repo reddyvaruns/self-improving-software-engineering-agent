@@ -24,3 +24,21 @@ FastAPI serves OpenAPI at `/docs`, ReDoc at `/redoc`, and the versioned applicat
 | `/settings/provider` | Provider name/model and a boolean indicating key presence; never returns key |
 
 Errors use HTTP status codes and FastAPI validation detail. The request middleware adds `X-Request-ID`; internal errors return a generic message and request ID. Pagination uses `limit`/`offset` where provided. See generated OpenAPI for exact field schemas.
+
+## Internal Forge improvement workspace
+
+All `/api/v1/improvements/*` routes require a bearer token. Read endpoints return redacted evidence aggregates, root-cause reports, benchmark results, candidate key hashes, version metadata, and deployment history; they never return candidate prompt/config contents, raw workflow messages, provider credentials, or project repository data.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/improvements/overview` | Evidence patterns, proposal states, active/version metadata, deployment history, and `can_approve` |
+| GET | `/improvements/incidents` | Redacted persisted incidents with opaque evidence references |
+| GET | `/improvements/proposals` | Proposal details without candidate content |
+| POST | `/improvements/scan` | Evaluate eligible recurrence and generate/evaluate an isolated candidate |
+| POST | `/improvements/proposals/{id}/decision` | Approve/reject with `{ "decision": "approved|rejected", "note": "..." }` |
+| POST | `/improvements/proposals/{id}/deploy` | Activate only a human-approved, benchmark-passing immutable version |
+| POST | `/improvements/deployments/{id}/rollback` | Restore the deployment's previous approved version |
+| GET | `/improvements/versions` | Immutable internal Forge versions; snapshots are omitted |
+| GET | `/improvements/deployments` | Deployment and rollback journal |
+
+`POST /improvements/scan`, decisions, deploy, and rollback require the authenticated account ID or email to appear in comma-separated `FORGE_IMPROVEMENT_APPROVER_IDS`. With an unset/empty allowlist, those operations return 503 and the frontend disables controls. Registration does not grant this permission. Proposal states follow `detected → evaluating → proposed → awaiting_approval → approved → deployed`, with `rejected`, `failed`, and `rolled_back` states as applicable.

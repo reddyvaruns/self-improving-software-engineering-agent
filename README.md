@@ -6,7 +6,7 @@ Forge is a local engineering workspace for projects, tasks, agent planning, sand
 
 Implemented modules include a FastAPI v1 API, PostgreSQL SQLAlchemy schema and Alembic migrations, password authentication/JWTs, owner-scoped project/repository APIs, a PostgreSQL-backed durable task queue and worker, task events and WebSockets, a LangGraph agent workflow, a passive workflow failure observer and distinct-task evidence counts, Groq chat adapter with an explicit offline planning fallback, Docker-only test execution, owner-approved file application and version snapshots, user-scoped Chroma semantic memory, audit/analytics endpoints, a synthetic healthcare demo, and a React/TypeScript interface.
 
-Current workspace verification (2026-12-19): backend suite **69 passed, 2 skipped, 20 subtests passed**; frontend **2 tests passed** and the TypeScript/Vite production build passed. Docker Compose configuration parses, but the stack was not started. The live Docker workflow acceptance test is opt-in. See [the environment assessment](ENVIRONMENT_ASSESSMENT.md), [implementation checklist](IMPLEMENTATION_CHECKLIST.md), and [implementation audit](IMPLEMENTATION_AUDIT.md) for remaining gaps. No deployment is claimed until it is started and checked.
+Current workspace verification (2026-12-19): backend suite **86 passed, 2 skipped, 20 subtests passed**; frontend **4 tests passed** and the TypeScript/Vite production build passed. Additive PostgreSQL migrations `0009`–`0011` were applied successfully. The improvement workspace uses persisted, anonymized incident evidence and immutable prompt/config versions; approval/deployment is disabled until `FORGE_IMPROVEMENT_APPROVER_IDS` is configured in the application environment. No Compose deployment is claimed. See the implementation audit and checklist for exact benchmark and environment limits.
 
 ## Architecture
 
@@ -27,7 +27,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DATABASE.md](docs/DATABA
 - Docker Engine and Compose for isolated execution and container deployment.
 - A Groq chat API key/model for code generation. An embeddings endpoint must be configured separately; a Groq chat credential is not assumed to provide embeddings.
 
-The application reads `.env` without overwriting process-level variables. It never writes secrets into Postgres. **Do not replace the existing `.env`.** `.env.example` lists only additional memory/frontend variable names.
+The application reads `.env` without overwriting process-level variables. It never writes secrets into Postgres. **Do not replace the existing `.env`.** `.env.example` lists optional memory and internal improvement approval settings.
 
 Required configured values include `DATABASE_URL`, `REDIS_URL`, `APP_SECRET_KEY` or `JWT_SECRET_KEY`, and `APP_PORT`. Agent chat uses `LLM_PROVIDER`, `LLM_API_KEY`, and `LLM_MODEL`. Semantic memory additionally needs `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, and `EMBEDDING_API_KEY`; Chroma storage can be set with `CHROMA_PERSIST_DIRECTORY`.
 

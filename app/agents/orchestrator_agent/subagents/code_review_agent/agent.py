@@ -6,6 +6,7 @@ from .....agent.providers import ChatProvider, LocalPlanningFallback, ProviderUn
 from .....agents.shared.output_validation import parse_json
 from .....agents.shared.outputs import CodeReviewOutput
 from .....redaction import redact_sensitive
+from .....self_improvement.runtime import active_prompt
 from .prompts import REVIEW_POLICY, SYSTEM_PROMPT
 
 
@@ -36,7 +37,7 @@ def run(provider: ChatProvider, candidate_files: dict[str, str], tests: dict,
               "A finding must name a real defect and, when possible, one candidate path.\nTest result: passed\nCandidate:\n"
               + redact_sensitive(json.dumps(candidate_files, ensure_ascii=False)[:450_000]))
     try:
-        raw = provider.complete(SYSTEM_PROMPT, prompt)
+        raw = provider.complete(active_prompt("code_review.system_prompt", SYSTEM_PROMPT), prompt)
         result = parse_json(raw)
         raw_findings = result.get("findings") if isinstance(result, dict) else None
         if not isinstance(raw_findings, list) or len(raw_findings) > 50:

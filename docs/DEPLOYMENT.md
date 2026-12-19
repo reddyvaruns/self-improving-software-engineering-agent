@@ -2,7 +2,9 @@
 
 ## Current verification (2026-12-19)
 
-`docker compose config --quiet` passed with Docker Compose 5.8.1 and Docker Engine 29.10.2 reachable. The stack was not started; no service-level health or shutdown claim is made. The Compose configuration includes the independent observer service, which does not mount the Docker socket; only the worker requires it. The opt-in deterministic Docker workflow test passed outside Compose. Full migration/application validation against PostgreSQL remains outstanding.
+`docker compose config --quiet` passed with Docker Compose 5.8.1 and Docker Engine 29.10.2 reachable in the earlier environment check. The stack was not started; no Compose service-level health or shutdown claim is made. PostgreSQL 19 migrations `0009`–`0011` have since applied successfully, and an authenticated read-only improvement API request passed. The Compose configuration includes the independent observer service, which does not mount the Docker socket; only the worker requires it.
+
+The current additive schema head is `0011_model_usage_metrics`; migration `0010` adds the internal Forge improvement workspace and `0011` adds provider-reported token/cost fields. PostgreSQL 19 migration to head succeeded in this workspace. Set `FORGE_IMPROVEMENT_APPROVER_IDS` in the backend environment to comma-separated account IDs or emails to enable proposal review/deployment controls. An empty/unset value leaves promotion disabled. Do not grant a privileged application role to enable it.
 
 The default `docker-compose.yml` runs the frontend, API, durable task worker and private ChromaDB server, while reusing PostgreSQL/Redis on the host. It publishes frontend and API on loopback only; database and Chroma ports are not published. Set `APP_DATABASE_HOST` and `APP_REDIS_HOST` for other reachable hostnames. The Compose environment maps the existing `.env` localhost URLs to `host.docker.internal` without editing `.env`. Chroma data lives in the dedicated `chroma_data` volume mounted at `/data`.
 
@@ -14,7 +16,7 @@ docker compose logs -f backend
 
 Frontend: `http://localhost:5173`; backend: `http://localhost:8000`; OpenAPI: `http://localhost:8000/docs`. Ports can be changed with `FRONTEND_PORT` and `APP_PORT` in `.env`.
 
-Before starting an existing database with this version, back it up and apply the additive ownership/observation migrations with `python -m alembic upgrade head`. The migrations preserve account and project rows and normalize legacy account roles.
+Before starting an existing database with this version, back it up and apply additive migrations with `python -m alembic upgrade head`. Migrations preserve existing account, project, and task rows; the new improvement tables are separate from user-project version snapshots.
 
 If existing PostgreSQL/Redis are not available, explicitly add private local fallback services:
 

@@ -19,6 +19,7 @@ from ..cache import publish_task_event
 from ..memory.service import MemoryService
 from ..agents.orchestrator_agent.checkpoint_manager import CheckpointManager
 from ..agents.orchestrator_agent.execution_manager import ExecutionManager
+from ..self_improvement.runtime import active_config
 from .graph import build_graph
 from .providers import ProviderUnavailable, configured_provider
 from .context import current_task_id
@@ -72,8 +73,9 @@ def run_task(task_id: str, memory: MemoryService | None = None) -> None:
                 session.close()
 
         checkpoint_manager = CheckpointManager(task_id)
-        graph = ExecutionManager(task_id, provider, DockerSandbox(), emit,
-                                 checkpoint_manager, max_corrections=settings.agent_max_corrections,
+        sandbox = DockerSandbox(timeout_seconds=active_config("tool.sandbox_timeout_seconds", settings.sandbox_timeout))
+        graph = ExecutionManager(task_id, provider, sandbox, emit,
+                                 checkpoint_manager, max_corrections=active_config("workflow.max_corrections", settings.agent_max_corrections),
                                  graph_builder=build_graph).build()
         resume_state = checkpoint_manager.restore(task)
         relevant_memories = []

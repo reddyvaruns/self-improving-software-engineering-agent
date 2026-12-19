@@ -40,6 +40,15 @@ class GroqProviderTests(unittest.TestCase):
         self.assertEqual(request.get_header("User-agent"), "forge-engineering-agent/0.1")
         self.assertNotIn("test-key", request.full_url)
 
+    def test_parses_provider_reported_usage_without_inventing_cost(self):
+        provider = GroqChatProvider("test-key", "test-model", max_retries=0)
+        payload = {"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
+                   "usage": {"prompt_tokens": 12, "completion_tokens": 7}}
+        with patch("app.agent.providers.urlopen", return_value=Response(payload)):
+            provider.complete("system", "prompt")
+        self.assertEqual(provider.last_usage["total_tokens"], 19)
+        self.assertIsNone(provider.last_usage["cost_usd"])
+
     def test_auth_error_is_not_retried_and_body_is_not_exposed(self):
         provider = GroqChatProvider("test-key", "test-model", max_retries=2, sleep=lambda _: None)
         with patch("app.agent.providers.urlopen", side_effect=self.error(401)) as call:
@@ -77,6 +86,20 @@ class GroqProviderTests(unittest.TestCase):
         with patch("app.agent.providers.urlopen", return_value=InvalidJson({})):
             with self.assertRaisesRegex(ProviderUnavailable, "malformed completion"):
                 provider.complete("system", "prompt")
+
+    def test_truncated_response_records_usage_before_raising(self):
+        provider = GroqChatProvider("test-key", "test-model", max_retries=0)
+        payload = {
+            "choices": [{"finish_reason": "length", "message": {"content": "partial"}}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 200, "total_tokens": 250},
+        }
+        with patch("app.agent.observability.record_model_call") as record_mock, \
+                patch("app.agent.providers.urlopen", return_value=Response(payload)):
+            with self.assertRaisesRegex(ProviderUnavailable, "truncated"):
+                provider.complete("system", "prompt")
+        self.assertEqual(provider.last_usage["total_tokens"], 250)
+        self.assertFalse(record_mock.call_args.args[3])
+        self.assertEqual(record_mock.call_args.kwargs["usage"]["total_tokens"], 250)
 
 
 if __name__ == "__main__":

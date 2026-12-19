@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from app.config import Settings, load_dotenv
 from app.cache import allow_login, clear_login_limit
+import app.cache as cache
 from app.redaction import contains_sensitive_value, redact_sensitive
 
 
@@ -37,6 +38,22 @@ class EnvironmentTests(unittest.TestCase):
         self.assertTrue(allow_login(identity, maximum=2))
         self.assertFalse(allow_login(identity, maximum=2))
         clear_login_limit(identity)
+
+    def test_redis_readiness_reconnects_with_application_url_after_startup_failure(self):
+        from unittest.mock import Mock
+
+        client = Mock()
+        client.ping.return_value = True
+        with patch.object(cache, "_redis", None), \
+             patch("redis.Redis.from_url", return_value=client) as from_url:
+            self.assertTrue(cache.redis_health())
+            from_url.assert_called_once_with(
+                cache.settings.redis_url,
+                socket_connect_timeout=2,
+                socket_timeout=2,
+                decode_responses=True,
+            )
+            client.ping.assert_called_once_with()
 
 
 class RedactionTests(unittest.TestCase):

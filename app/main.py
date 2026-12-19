@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import models  # noqa: F401 - registers all ORM tables on Base metadata
 from .api.routes import router
+from .self_improvement.api import router as improvement_router
 from .cache import connect_redis, redis_health
 from .config import settings
 from .db import SessionLocal, engine
@@ -50,6 +51,16 @@ async def lifespan(app: FastAPI):
             log.error("Approval filesystem recovery has pending operations")
     except Exception as exc:
         log.error("Database startup check failed (%s)", type(exc).__name__)
+    if app.state.db_ready:
+        try:
+            from .self_improvement.versions import ensure_baseline, recover_interrupted_deployments
+            with SessionLocal() as db:
+                ensure_baseline(db)
+                recover_interrupted_deployments(db)
+                db.commit()
+        except Exception as exc:
+            # A missing improvement migration must not break ordinary engineering tasks.
+            log.warning("Internal improvement version recovery unavailable (%s)", type(exc).__name__)
     app.state.redis = connect_redis()
     app.state.redis_ready = app.state.redis is not None
     if app.state.db_ready and settings.memory_enabled:
@@ -101,6 +112,7 @@ async def request_context(request: Request, call_next):
 
 
 app.include_router(router, prefix="/api/v1")
+app.include_router(improvement_router, prefix="/api/v1")
 
 
 @app.get("/health/live", tags=["health"])

@@ -1,5 +1,52 @@
 # Master Prompt Implementation Audit
 
+## Advanced self-improvement validation (2026-12-19)
+
+### Implemented in this increment
+
+- Added an eight-task, versioned engineering contract dataset spanning Python bug fixes, API validation, authorization, database transactions, test generation, repository analysis, code review, and documentation.
+- Added paired replay over identical task text for a proposal's baseline and candidate specialist prompt. The authorized replay API persists dataset version/hash, task inputs, per-task contract scores, duration, and provider-reported token/cost values in the proposal benchmark/comparison.
+- Promotion comparison rejects dataset mismatch and any candidate with critical defects; it requires a minimum output-quality/completion delta and still requires the existing allowlisted human approval.
+- Replay explicitly reports `repository_tests_executed: false`, null test/regression/correction metrics, and no statistical-improvement claim. The evaluator checks output contracts and risk indicators; it does not claim that generated patches compile or pass task-specific tests.
+- Verified configured PostgreSQL remains at Alembic head `0011_model_usage_metrics`; readiness endpoint returned ready with PostgreSQL, Redis, worker, sandbox, recovery, and memory checks true. Approver allowlist is unset in the process; `.env` was not modified.
+- Verification: full backend **88 passed, 2 skipped, 20 subtests passed**; frontend **4 passed**; TypeScript/Vite build passed. PostgreSQL migration head was read live. The added paired replay uses deterministic fixture-provider tests; no live model replay, proposal approval/deploy, or live rollback was executed.
+
+### Not implemented or not demonstrated
+
+- Candidate generation/deployment still supports specialist prompt snapshots and bounded workflow correction configuration only. Routing-rule, LangGraph-definition, internal tool configuration/implementation, and source-code candidates are not available. No candidate source edits are written into the Forge production workspace.
+- The new suite is provider-output contract replay, not paired task execution against isolated baseline/candidate repository worktrees. Mandatory pytest results, real critical-defect detection, correction attempts, regression rate, and end-to-end quality remain unverified. Eight fixtures do not establish statistical improvement.
+- Deployment switches versioned runtime prompt/config snapshots; it does not deploy a new application source-code image. Full source-code candidate promotion and live lifecycle remain unverified.
+- To identify an approver, sign in with the intended account and read `GET /api/v1/auth/me`; use its returned `id` (preferred) or `email`. Configure one or more exact values, comma-separated, as `FORGE_IMPROVEMENT_APPROVER_IDS` in the backend's process/hosting environment, then restart the backend. The current setting is absent. Do not put credentials in this setting; no `.env` edit was made.
+
+## Internal self-improvement milestone (2026-12-19)
+
+### Implemented
+
+- Final automated verification: backend **86 passed, 2 skipped, 20 subtests passed**; frontend **4 passed**; TypeScript/Vite production build passed.
+- Live authenticated overview returned HTTP 200, active version 1 was visible as metadata only, no candidate prompt content was returned, and anonymous access returned 401.
+- PostgreSQL head is `0011_model_usage_metrics`; all lifecycle tables and usage columns are present. `/health/ready` returned ready with PostgreSQL and Redis true in the running local API.
+- Added the `0010` PostgreSQL schema for internal proposals, immutable agent versions, active-version state, and deployment history; `0011` stores provider-reported token/cost usage. PostgreSQL 19 migrated successfully from head `0008` to `0011`; configured records were preserved and only baseline version 1 was initialized.
+- Evidence scoring groups verified failed/blocked incidents by category, stage, and error type across unique tasks. Three independent tasks, nonzero severity impact, and confidence of at least 0.75 are required.
+- Root-cause reports distinguish symptoms from likely cause and include opaque references to persisted incidents and failed workflow event traces. Raw messages, prompts, task IDs, project IDs, and repo content do not enter the report.
+- The internal repair path generates candidates only in dedicated database fields, currently for specialist prompts and bounded workflow correction settings. It does not modify source files. Runtime reads only approved active snapshots.
+- Provider-backed positive/negative benchmarks produce actual case pass rates and elapsed time. Provider-reported tokens and cost are captured when supplied; missing cost is null. Failed negative/critical cases and non-improving candidates cannot pass promotion gates.
+- Authenticated API and React workspace expose incident aggregates, patterns, RCA, benchmark comparison, candidate manifest hashes, human decisions, immutable version metadata, deployment history, and rollback. Candidate contents are never serialized by these APIs.
+- Approval/deployment requires an explicit ID/email allowlist (`FORGE_IMPROVEMENT_APPROVER_IDS`); no admin role or first-user privilege was introduced. The setting is absent in this environment, so live approval/deployment remains intentionally disabled until configured.
+
+### Remaining milestone limits
+
+- The repair agent currently generates specialist prompt changes and correction-round configuration. It does not generate routing-rule, workflow-definition, or internal-tool source changes.
+- Benchmarking is prompt-contract level, not a full task replay against paired active/candidate agents. Failure recurrence and correction-attempt counts are explicitly null for these cases. Provider-reported token usage may be absent, and cost is only available when the provider returns it; no price table is invented.
+- PostgreSQL migration and baseline initialization were verified live. The full proposal approval/deployment/rollback lifecycle is covered with isolated database tests, not executed against the live PostgreSQL account. External model calls were not made.
+- The Compose stack was not started. `FORGE_IMPROVEMENT_APPROVER_IDS` needs configuration before the UI offers review/deploy actions.
+
+### Prioritized next work
+
+1. Add paired task-replay benchmarks that run baseline and candidate through the complete orchestrator and sandbox, recording recurrence, correction attempts, test outcomes, duration, and usage.
+2. Extend controlled candidate generation to routing/workflow/internal-tool changes, each with a matching benchmark and fail-closed deployment contract.
+3. Configure the approved human ID/email allowlist in the intended runtime, then perform authenticated PostgreSQL proposal approval, deployment, process-interruption recovery, and rollback acceptance.
+4. Exercise browser workflow and Compose worker/API wiring without touching existing volumes.
+
 ## Current completion assessment (2026-12-19)
 
 ### Verified

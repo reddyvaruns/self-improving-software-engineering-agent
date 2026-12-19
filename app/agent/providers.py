@@ -29,8 +29,10 @@ class GroqChatProvider:
     def __init__(self, api_key: str, model: str, timeout: int = 45, *, max_retries: int = 2, sleep=time.sleep):
         self._key, self._model, self._timeout = api_key, model, timeout
         self._max_retries, self._sleep = max(0, min(max_retries, 3)), sleep
+        self.last_usage: dict | None = None
 
     def complete(self, system: str, prompt: str) -> str:
+        self.last_usage = None
         if not self._key or not self._model:
             raise ProviderUnavailable("Groq provider is not configured")
         payload = json.dumps({"model": self._model, "temperature": 0.2, "messages": [
@@ -57,10 +59,23 @@ class GroqChatProvider:
                 result = message.get("content") if isinstance(message, dict) else None
                 if not isinstance(result, str) or not result.strip():
                     raise ProviderUnavailable("Groq returned an empty completion")
+                raw_usage = data.get("usage") if isinstance(data, dict) else None
+                raw_usage = raw_usage if isinstance(raw_usage, dict) else {}
+                def nonnegative_int(name: str):
+                    value = raw_usage.get(name)
+                    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+                raw_cost = raw_usage.get("cost", raw_usage.get("cost_usd"))
+                cost_usd = float(raw_cost) if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool) and raw_cost >= 0 else None
+                prompt_tokens, completion_tokens = nonnegative_int("prompt_tokens"), nonnegative_int("completion_tokens")
+                total_tokens = nonnegative_int("total_tokens")
+                if total_tokens is None and prompt_tokens is not None and completion_tokens is not None:
+                    total_tokens = prompt_tokens + completion_tokens
+                self.last_usage = {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+                                   "total_tokens": total_tokens, "cost_usd": cost_usd}
                 if choice.get("finish_reason") == "length":
                     raise ProviderUnavailable("Groq completion was truncated by the model token limit")
                 record_model_call(self.name, self._model, operation, True,
-                                  int((time.monotonic() - started) * 1000))
+                                  int((time.monotonic() - started) * 1000), usage=self.last_usage)
                 return result
             except HTTPError as exc:
                 retryable = exc.code in transient_statuses
@@ -89,7 +104,7 @@ class GroqChatProvider:
                 raise ProviderUnavailable("Groq returned a malformed completion response") from None
             except ProviderUnavailable as exc:
                 record_model_call(self.name, self._model, operation, False,
-                                  int((time.monotonic() - started) * 1000), type(exc).__name__)
+                                  int((time.monotonic() - started) * 1000), type(exc).__name__, usage=self.last_usage)
                 raise
 
 

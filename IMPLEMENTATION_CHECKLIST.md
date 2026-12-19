@@ -1,8 +1,33 @@
 # Implementation checklist and progress
 
-> **Current status (2026-12-19):** The latest full backend suite passed (69 passed, 2 skipped, 20 subtests); frontend passed (2 tests) and its production build passed. Compose config parses, but the stack is not running. The dated completion addendum below records current open work and supersedes earlier totals.
+## Advanced self-improvement validation (2026-12-19)
+
+- [x] Added reproducible eight-category task fixtures and paired baseline/candidate replay using identical inputs; results persist the dataset hash, task inputs, per-task scores, duration, and provider-reported usage.
+- [x] Added critical-regression and minimum measured-delta promotion gates. Existing authorized human approval is still required after benchmark replay.
+- [x] Added tests for the eight-task fixture, paired input consistency, honest reporting of unexecuted repository tests, and critical regression rejection.
+- [x] Re-ran backend suite (**88 passed, 2 skipped, 20 subtests passed**), frontend suite (**4 passed**), frontend type check/build, and read live PostgreSQL migration head (`0011_model_usage_metrics`). Live readiness returned ready.
+- [ ] Implement candidate generation for routing rules, LangGraph definitions, and internal tool configurations/implementations; support isolated source-code candidate workspace and controlled release artifact deployment.
+- [ ] Replace output-contract replay with same-task isolated repository replay and actual mandatory tests, critical-defect checks, correction counts, and validated regression metrics. Current result is not evidence of compiled or tested software changes and is not statistically generalizable.
+- [ ] Run live provider benchmark and full PostgreSQL lifecycle including authorized approval, deployment failure recovery, monitoring-triggered rollback. No external model call or live promotion was made.
+- [ ] Configure `FORGE_IMPROVEMENT_APPROVER_IDS`: sign in as the intended reviewer, read their `id` or `email` from authenticated `GET /api/v1/auth/me`, place exact comma-separated ID/email values in the backend runtime/hosting configuration, then restart. Current process value is unset; `.env` remains unchanged.
+
+> **Current status (2026-12-19):** See the latest “Internal self-improvement milestone” addendum for current backend/frontend verification, PostgreSQL migration head, operational limits, and approval configuration. The older dated entries below are historical.
 
 This checklist tracks the master build prompt in `Pasted text.txt`. Statuses reflect work performed in this workspace; unchecked items have not been implemented or verified.
+
+## Internal self-improvement milestone (2026-12-19)
+
+- [x] Added incident evidence evaluation with distinct-task recurrence, severity/impact/confidence scores, and a three-task minimum; unverified/non-failed evidence is excluded.
+- [x] Added structured root-cause reports identifying workflow component/stage and linking hashed references to actual incidents and persisted failed workflow events; raw event messages and task/project IDs are omitted from internal reports.
+- [x] Added isolated candidate generation in dedicated PostgreSQL records. Current generated targets are specialist prompts and bounded workflow correction rounds; candidates do not write files or affect active users until approved and deployed.
+- [x] Added positive/negative provider-backed prompt benchmarks, actual workflow routing checks for correction-round config, critical regression rejection, elapsed duration, and provider-reported token/cost capture where available.
+- [x] Added immutable agent snapshots, active version pointer, reviewer decisions, deployment journal, separate deploy action, interrupted deployment recovery, and guarded rollback. User code snapshots remain separate.
+- [x] Added authenticated improvement APIs and a React workspace for evidence/patterns, RCA, proposal comparison, decisions, versions, deployment and rollback. Candidate prompt contents are withheld from API responses.
+- [x] Added PostgreSQL migrations `0010_forge_improvement_lifecycle` and `0011_model_usage_metrics`; configured PostgreSQL 19 migrated from `0008` to `0011` without table-data resets.
+- [x] Added lifecycle tests for evidence threshold, RCA references/traces, candidate isolation, mandatory regression gates, rejection, approval/deployment, rollback, crash recovery, prompt privacy/authentication, routing config, and usage metrics.
+- [ ] Configure `FORGE_IMPROVEMENT_APPROVER_IDS` in the backend runtime to enable approval/deployment. It is not set in the current environment; approval controls correctly remain disabled. `.env` was not modified.
+- [~] Benchmark cost is populated only when the provider reports cost. Failure recurrence/correction-attempt measurements are null for prompt-only isolated benchmark cases. Full task-level baseline comparisons and candidate generation for routing rules/internal tools remain incomplete; no metric is fabricated.
+- [x] Final verification after this milestone: backend **86 passed, 2 skipped, 20 subtests passed**; frontend **4 passed**; TypeScript/Vite production build passed; authenticated live overview returned HTTP 200 with version 1 active and prompt contents withheld.
 
 ## 0. Environment discovery
 

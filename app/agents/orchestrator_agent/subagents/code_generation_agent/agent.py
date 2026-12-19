@@ -4,6 +4,7 @@ from .....agent.providers import ChatProvider, LocalPlanningFallback, ProviderUn
 from .....agents.shared.output_validation import parse_generation
 from .....agents.shared.outputs import CodeGenerationOutput
 from .....redaction import redact_sensitive
+from .....self_improvement.runtime import active_prompt
 from .prompts import RESPONSE_SCHEMA, SYSTEM_PROMPT
 
 
@@ -17,7 +18,7 @@ def run(provider: ChatProvider, request: str, repository_summary: str,
               + redact_sensitive(request) + "\nRepository:\n" + redact_sensitive(repository_summary[:20_000]))
     for attempt in range(2):
         try:
-            raw = provider.complete(SYSTEM_PROMPT, prompt)
+            raw = provider.complete(active_prompt("code_generation.system_prompt", SYSTEM_PROMPT), prompt)
             files, no_changes, reason = parse_generation(raw)
             return {"candidate_files": files, "no_changes": no_changes, "no_change_reason": reason,
                     "generation_status": "no_changes" if no_changes else "generated",

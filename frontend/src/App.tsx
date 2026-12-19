@@ -14,7 +14,7 @@ type Event = { id: number; kind: string; message: string; created_at?: string }
 type Notice = { kind: 'success' | 'error'; text: string }
 type EngineeringPrompt = { title: string; description: string }
 type ServiceStatus = 'checking' | 'ready' | 'degraded' | 'unreachable'
-type Page = 'dashboard' | 'projects' | 'workspace' | 'approvals' | 'memory' | 'analytics' | 'activity' | 'healthcare' | 'settings' | 'observations' | 'agentPerformance'
+type Page = 'dashboard' | 'projects' | 'workspace' | 'approvals' | 'memory' | 'analytics' | 'activity' | 'healthcare' | 'settings' | 'observations' | 'agentPerformance' | 'selfImprovement'
 
 const healthcarePrompts: EngineeringPrompt[] = [
   { title: 'Validate synthetic patient registration', description: 'Review this healthcare application patient registration flow. Validate input boundaries and duplicate handling, add automated tests using synthetic fixtures, and verify behavior in the isolated sandbox. Do not add clinical decision logic.' },
@@ -117,6 +117,7 @@ function App() {
     { id: 'activity', label: 'Engineering audit', icon: FileCode2, group: 'Insights' },
     { id: 'observations', label: 'Workflow observations', icon: CircleAlert, group: 'Self-improvement' },
     { id: 'agentPerformance', label: 'Agent performance', icon: Activity, group: 'Self-improvement' },
+    { id: 'selfImprovement', label: 'Improvement lifecycle', icon: RefreshCw, group: 'Self-improvement' },
     { id: 'healthcare', label: 'Synthetic workflows', icon: HeartPulse, group: 'Synthetic scenarios' },
     { id: 'settings', label: 'Agent settings', icon: Settings, group: 'System' },
   ]
@@ -147,6 +148,7 @@ function App() {
           {page === 'activity' && <Audit token={token} />}
           {page === 'observations' && <ObservationsPage token={token} />}
           {page === 'agentPerformance' && <AgentPerformancePage token={token} />}
+          {page === 'selfImprovement' && <SelfImprovementPage token={token} />}
           {page === 'healthcare' && <Healthcare token={token} setPage={setPage} setWorkspacePrompt={setWorkspacePrompt} notify={notify} />}
           {page === 'settings' && <SettingsPage token={token} />}
         </div>
@@ -205,9 +207,40 @@ function Projects({ token, onOpen, notify }: { token: string; onOpen: (id: strin
   const [show, setShow] = useState(false)
   const [error, setError] = useState('')
   const [deleting, setDeleting] = useState('')
+  const [editing, setEditing] = useState('')
+  const [saving, setSaving] = useState('')
+  const [editName, setEditName] = useState('')
+  const [editDescription, setEditDescription] = useState('')
+  const [editError, setEditError] = useState('')
   const refresh = useCallback(() => { setBusy(true); api<Project[]>('/projects', token).then(setRows).catch(e => setError(e.message)).finally(() => setBusy(false)) }, [token])
   useEffect(refresh, [refresh])
   async function create(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const form = new FormData(event.currentTarget); try { const p = await api<Project>('/projects', token, { method: 'POST', body: JSON.stringify({ name: form.get('name'), description: form.get('description') }) }); notify('Project created'); setShow(false); onOpen(p.id) } catch (e) { notify(e instanceof Error ? e.message : 'Could not create project', 'error') } }
+  function beginEdit(project: Project) {
+    setEditing(project.id)
+    setEditName(project.name)
+    setEditDescription(project.description || '')
+    setEditError('')
+  }
+  async function update(event: FormEvent<HTMLFormElement>, project: Project) {
+    event.preventDefault()
+    const name = editName.trim()
+    const description = editDescription.trim()
+    if (!name) { setEditError('Project name is required.'); return }
+    if (name.length > 160) { setEditError('Project name must be 160 characters or fewer.'); return }
+    if (description.length > 8000) { setEditError('Description must be 8000 characters or fewer.'); return }
+    setEditError('')
+    setSaving(project.id)
+    try {
+      const updated = await api<Project>(`/projects/${project.id}`, token, {
+        method: 'PATCH', body: JSON.stringify({ name, description }),
+      })
+      setRows(current => current.map(row => row.id === project.id ? updated : row))
+      setEditing('')
+      notify('Project updated')
+    } catch (e) {
+      setEditError(e instanceof Error ? e.message : 'Could not update project')
+    } finally { setSaving('') }
+  }
   async function remove(project: Project) {
     if (!window.confirm(`Delete project “${project.name}”? This permanently removes its repository, tasks, approvals, and project data.`)) return
     setDeleting(project.id)
@@ -217,7 +250,25 @@ function Projects({ token, onOpen, notify }: { token: string; onOpen: (id: strin
   }
   return <><PageHeading eyebrow="HEALTHCARE CODEBASES" title="Healthcare Projects" description="Isolated repositories for healthcare application engineering, testing, and code review." action={<button className="primary-button" onClick={() => setShow(!show)}><Plus size={16} /> Create project</button>} />
     {show && <form className="panel create-project form-inline" onSubmit={create}><label>Project name<input name="name" required maxLength={160} placeholder="e.g. Patient scheduling service" /></label><label>Description<input name="description" maxLength={8000} placeholder="Healthcare software module and engineering scope" /></label><button className="primary-button"><Plus size={16} /> Create</button></form>}
-    {error ? <ErrorState message={error} /> : busy ? <Loading /> : rows.length ? <div className="project-grid">{rows.map(p => <article className="panel project-card" key={p.id}><button className="project-open" onClick={() => onOpen(p.id)} aria-label={`Open ${p.name}`}><div className="project-card-top"><div className="project-icon"><FolderKanban size={19} /></div><span className="project-arrow"><ArrowRight size={16} /></span></div><h3>{p.name}</h3><p>{p.description || 'Healthcare application codebase.'}</p><div className="project-meta"><span><FileCode2 size={14} /> Engineering workspace</span><span>{new Date(p.created_at).toLocaleDateString()}</span></div></button><button className="danger-button project-delete" disabled={!!deleting} onClick={() => remove(p)} aria-label={`Delete ${p.name}`}><Trash2 size={14} />{deleting === p.id ? 'Deleting…' : 'Delete project'}</button></article>)}</div> : <div className="panel"><Empty icon={<FolderKanban size={22} />} title="Create a healthcare software project" text="Connect an application codebase to analyze defects, generate tested changes, and review proposed fixes." action={<button className="primary-button" onClick={() => setShow(true)}><Plus size={16} /> Create healthcare project</button>} /></div>}</>
+    {error ? <ErrorState message={error} /> : busy ? <Loading /> : rows.length ? (
+      <div className="project-grid">{rows.map(p => <article className="panel project-card" key={p.id}>
+        <button className="project-open" onClick={() => onOpen(p.id)} aria-label={`Open ${p.name}`}>
+          <div className="project-card-top"><div className="project-icon"><FolderKanban size={19} /></div><span className="project-arrow"><ArrowRight size={16} /></span></div>
+          <h3>{p.name}</h3><p>{p.description || 'Healthcare application codebase.'}</p>
+          <div className="project-meta"><span><FileCode2 size={14} /> Engineering workspace</span><span>{new Date(p.created_at).toLocaleDateString()}</span></div>
+        </button>
+        {editing === p.id ? <form className="create-project" aria-label={`Edit ${p.name}`} onSubmit={event => void update(event, p)}>
+          <label>Project name<input aria-label="Project name" value={editName} onChange={event => setEditName(event.target.value)} maxLength={160} required /></label>
+          <label>Description<input aria-label="Project description" value={editDescription} onChange={event => setEditDescription(event.target.value)} maxLength={8000} /></label>
+          {editError && <div className="inline-error" role="alert">{editError}</div>}
+          <div className="approval-actions">
+            <button className="secondary-button" type="button" disabled={saving === p.id} onClick={() => { setEditing(''); setEditError('') }}>Cancel</button>
+            <button className="primary-button" type="submit" disabled={saving === p.id}>{saving === p.id ? <><LoaderCircle className="spin" size={15} /> Saving?</> : 'Save changes'}</button>
+          </div>
+        </form> : <button className="secondary-button project-delete" disabled={!!saving || !!deleting} onClick={() => beginEdit(p)} aria-label={`Edit ${p.name}`}>Edit project</button>}
+        <button className="danger-button project-delete" disabled={!!deleting || !!saving} onClick={() => remove(p)} aria-label={`Delete ${p.name}`}><Trash2 size={14} />{deleting === p.id ? 'Deleting?' : 'Delete project'}</button>
+      </article>)}</div>
+    ) : <div className="panel"><Empty icon={<FolderKanban size={22} />} title="Create a healthcare software project" text="Connect an application codebase to analyze defects, generate tested changes, and review proposed fixes." action={<button className="primary-button" onClick={() => setShow(true)}><Plus size={16} /> Create healthcare project</button>} /></div>}</>
 }
 
 function Workspace({ token, projectId, taskId, setProjectId, setTaskId, initialPrompt, clearInitialPrompt, notify }: { token: string; projectId: string; taskId: string; setProjectId: (id: string) => void; setTaskId: (id: string) => void; initialPrompt: EngineeringPrompt | null; clearInitialPrompt: () => void; notify: (s: string, k?: Notice['kind']) => void }) {
@@ -317,6 +368,62 @@ function AgentPerformancePage({ token }: { token: string }) {
   const [error, setError] = useState('')
   useEffect(() => { api<any[]>('/improvements/patterns', token).then(setRows).catch(e => setError(e.message)) }, [token])
   return <><PageHeading eyebrow="EVIDENCE-BASED REVIEW" title="Agent performance" description="Failure patterns count distinct tasks, so repeated retries within one task do not qualify as independent evidence." />{error ? <ErrorState message={error} /> : !rows ? <Loading /> : <div className="panel audit-list">{rows.length ? rows.map(row => <div className="audit-row" key={`${row.category}-${row.user_id}`}><span className="audit-symbol"><Activity size={15} /></span><div><b>{row.category.replaceAll('_', ' ')}</b><small>{row.independent_task_count} independent task{row.independent_task_count === 1 ? '' : 's'}</small></div><Status value={row.eligible_for_review ? 'review_eligible' : 'insufficient_evidence'} /></div>) : <Empty icon={<Activity size={21} />} title="No agent failure patterns yet" text="Patterns are reported after workflow failures are observed." />}</div>}<p className="hint">This view identifies recurring evidence only. It does not generate, approve, deploy, or roll back changes to Forge.</p></>
+}
+
+function SelfImprovementPage({ token }: { token: string }) {
+  const [data, setData] = useState<any | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [notes, setNotes] = useState<Record<string, string>>({})
+  async function reload() {
+    try { setData(await api<any>('/improvements/overview', token)); setError('') }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not load improvement workspace') }
+  }
+  useEffect(() => { void reload() }, [token])
+  async function runAction(path: string, method: string, body?: unknown, success?: string) {
+    setBusy(true)
+    try { await api(path, token, { method, body: body === undefined ? undefined : JSON.stringify(body) }); setMessage(success || 'Action completed.'); await reload() }
+    catch (e) { setMessage(e instanceof Error ? e.message : 'Action failed') }
+    finally { setBusy(false) }
+  }
+  if (error) return <><PageHeading eyebrow="INTERNAL FORGE WORKSPACE" title="Self-improvement lifecycle" /><ErrorState message={error} /></>
+  if (!data) return <><PageHeading eyebrow="INTERNAL FORGE WORKSPACE" title="Self-improvement lifecycle" /><Loading /></>
+  return <>
+    <PageHeading eyebrow="INTERNAL FORGE WORKSPACE" title="Self-improvement lifecycle"
+      description="Recurring failures are evaluated across independent tasks. Candidate changes stay isolated until benchmarks pass, an authorized human approves, and a separate deployment action activates the immutable version."
+      action={<button className="primary-button" disabled={busy || !data.can_approve} onClick={() => void runAction('/improvements/scan', 'POST', {}, 'Evidence scan finished.') }><RefreshCw size={15} /> Scan evidence</button>} />
+    {!data.approval_configured && <div className="panel"><b>Approval is not configured.</b><p className="muted">Set FORGE_IMPROVEMENT_APPROVER_IDS to authorized account IDs or emails before approving or deploying internal agent changes.</p></div>}
+    {message && <div className="panel" role="status">{message}</div>}
+    <div className="metric-grid">
+      <Metric label="Observed incidents" value={data.incident_count} icon={<CircleAlert size={17} />} foot="Redacted persisted failures" />
+      <Metric label="Eligible patterns" value={data.patterns.filter((p: any) => p.eligible).length} icon={<Activity size={17} />} foot="Independent task threshold" />
+      <Metric label="Proposals" value={data.proposals.length} icon={<ShieldCheck size={17} />} foot={`${data.proposal_counts.awaiting_approval || 0} awaiting review`} />
+      <Metric label="Active agent version" value={data.active_version ? `v${data.active_version.version_number}` : 'Not initialized'} icon={<Code2 size={17} />} foot={data.active_version?.snapshot_sha256?.slice(0, 12) || 'Run migrations and initialize'} />
+    </div>
+    <section className="panel audit-list"><div className="section-heading"><div><div className="eyebrow">EVIDENCE EVALUATION</div><h2>Detected incidents and patterns</h2></div></div>
+      {data.patterns.length ? data.patterns.map((pattern: any, i: number) => <div className="audit-row" key={`${pattern.category}-${pattern.stage}-${i}`}><span className="audit-symbol"><CircleAlert size={15} /></span><div><b>{pattern.category.replaceAll('_', ' ')} · {pattern.stage}</b><small>{pattern.independent_task_count} independent task(s) · severity {pattern.severity} · impact {pattern.impact_score} · confidence {pattern.confidence}</small><small>{pattern.error_type}</small></div><Status value={pattern.eligible ? 'eligible' : 'insufficient_evidence'} /></div>) : <Empty icon={<Activity size={21} />} title="No verified incidents" text="Only persisted failed or blocked task observations are considered." />}
+    </section>
+    <section className="panel audit-list"><div className="section-heading"><div><div className="eyebrow">ROOT CAUSE AND REGRESSION</div><h2>Improvement proposals</h2></div></div>
+      {data.proposals.length ? data.proposals.map((proposal: any) => <article className="approval-card" key={proposal.id}>
+        <div className="simple-row"><b>{proposal.category.replaceAll('_', ' ')}</b><Status value={proposal.status} /><small>{new Date(proposal.created_at).toLocaleString()}</small></div>
+        <p><b>Responsible component:</b> {proposal.root_cause?.responsible_component || 'Analysis pending'} · <b>confidence:</b> {proposal.root_cause?.confidence ?? '—'}</p>
+        <p><b>Symptom:</b> {proposal.root_cause?.symptom || '—'}</p><p><b>Root cause:</b> {proposal.root_cause?.root_cause || '—'}</p>
+        <small>Evidence references: {(proposal.evidence?.evidence_refs || []).join(', ') || '—'} · {proposal.evidence?.distinct_task_count || 0} distinct tasks</small>
+        <details><summary>Candidate change manifest (contents withheld)</summary>{(proposal.candidate_manifest || []).map((item: any) => <div className="simple-row" key={item.key}><code>{item.key}</code><small>SHA-256 {item.sha256}</small></div>)}</details>
+        <details><summary>Benchmark comparison</summary><pre>{JSON.stringify(proposal.comparison || proposal.benchmark || {}, null, 2)}</pre></details>
+        {proposal.status === 'awaiting_approval' && data.can_approve && <><label>Reviewer note<textarea maxLength={1000} value={notes[proposal.id] || ''} onChange={e => setNotes({ ...notes, [proposal.id]: e.target.value })} /></label><div className="simple-row"><button className="primary-button" disabled={busy} onClick={() => void runAction(`/improvements/proposals/${proposal.id}/decision`, 'POST', { decision: 'approved', note: notes[proposal.id] || '' }, 'Proposal approved.')}><Check size={15} /> Approve</button><button className="secondary-button" disabled={busy} onClick={() => void runAction(`/improvements/proposals/${proposal.id}/decision`, 'POST', { decision: 'rejected', note: notes[proposal.id] || '' }, 'Proposal rejected.')}>Reject</button></div></>}
+        {proposal.status === 'approved' && data.can_approve && <button className="primary-button" disabled={busy} onClick={() => void runAction(`/improvements/proposals/${proposal.id}/deploy`, 'POST', undefined, 'Approved version deployed.')}><ArrowRight size={15} /> Deploy approved version</button>}
+      </article>) : <Empty icon={<ShieldCheck size={21} />} title="No improvement proposals" text="Run an evidence scan when recurring verified failures become eligible." />}
+    </section>
+    <section className="panel audit-list"><div className="section-heading"><div><div className="eyebrow">IMMUTABLE SNAPSHOTS</div><h2>Agent versions</h2></div></div>
+      {data.versions.map((version: any) => <div className="audit-row" key={version.id}><span className="audit-symbol"><Code2 size={15} /></span><div><b>Forge agent v{version.version_number} {version.active ? '· active' : ''}</b><small>SHA-256 {version.snapshot_sha256} · proposal {version.proposal_id || 'source baseline'}</small></div><time>{new Date(version.created_at).toLocaleString()}</time></div>)}
+    </section>
+    <section className="panel audit-list"><div className="section-heading"><div><div className="eyebrow">DEPLOYMENT JOURNAL</div><h2>Deployment and rollback history</h2></div></div>
+      {data.deployments.map((item: any) => <div className="audit-row" key={item.id}><span className="audit-symbol"><RefreshCw size={15} /></span><div><b>{item.state} · target {item.target_version_id}</b><small>Previous {item.previous_version_id || 'none'} · {item.error || item.proposal_id}</small></div><time>{new Date(item.started_at).toLocaleString()}</time>{item.state === 'deployed' && item.previous_version_id && data.can_approve && <button className="text-button" disabled={busy} onClick={() => void runAction(`/improvements/deployments/${item.id}/rollback`, 'POST', undefined, 'Previous approved version restored.')}>Rollback</button>}</div>)}
+      {!data.deployments.length && <Empty icon={<RefreshCw size={21} />} title="No deployments recorded" text="Approved versions are recorded here when activated." />}
+    </section>
+  </>
 }
 
 function Healthcare({ token, setPage, setWorkspacePrompt, notify }: { token: string; setPage: (p: Page) => void; setWorkspacePrompt: (prompt: EngineeringPrompt) => void; notify: (s: string, k?: Notice['kind']) => void }) {

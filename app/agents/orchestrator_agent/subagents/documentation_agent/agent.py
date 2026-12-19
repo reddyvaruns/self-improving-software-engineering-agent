@@ -6,6 +6,7 @@ from .....agent.providers import ChatProvider, LocalPlanningFallback, ProviderUn
 from .....agents.shared.output_validation import parse_json, safe_files
 from .....agents.shared.outputs import DocumentationOutput
 from .....redaction import redact_sensitive
+from .....self_improvement.runtime import active_prompt
 from .prompts import DOCUMENT_REQUEST, SYSTEM_PROMPT
 
 
@@ -34,7 +35,7 @@ def run(provider: ChatProvider, request: str, candidate_files: dict[str, str],
               + "\nCandidate paths:\n" + "\n".join(sorted(candidate_files))
               + "\nRepository context:\n" + redact_sensitive(repository_summary[:8_000]))
     try:
-        raw = provider.complete(SYSTEM_PROMPT, prompt)
+        raw = provider.complete(active_prompt("documentation.system_prompt", SYSTEM_PROMPT), prompt)
         docs = safe_files(parse_json(raw))
         if not docs or any(not _is_document(path) for path in docs):
             raise ValueError("Documentation agent returned no documentation files")

@@ -18,6 +18,33 @@ Current workspace verification (2026-12-19): backend suite **86 passed, 2 skippe
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/API.md](docs/API.md), [docs/AGENT_WORKFLOW.md](docs/AGENT_WORKFLOW.md), [docs/SECURITY.md](docs/SECURITY.md), and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
+
+## Application Screenshots
+
+Forge provides a web-based workspace for managing healthcare software projects, running AI engineering tasks, reviewing generated code, and monitoring the self-improvement lifecycle.
+
+### Engineering Dashboard
+![Forge Engineering Dashboard](docs/screenshots/dashboard.png)
+
+### Healthcare Projects
+![Healthcare Projects](docs/screenshots/Healthcare_projects.png)
+
+### AI Engineering Agent
+![AI Engineering Agent](docs/screenshots/ai-engineering-agent.png)
+
+### Human Code Approval
+![Code Approvals](docs/screenshots/Code_approvals.png)
+
+### Self-Improvement Lifecycle
+![Self-Improvement Lifecycle](docs/screenshots/self_improvement.png)
+
+## System Architecture
+
+The following diagram illustrates Forge's architecture, including the frontend, backend, agent workflow, isolated execution, human approval, persistent memory, and self-improvement lifecycle.
+
+![Forge System Architecture](docs/screenshots/architecture.png)
+
+
 ## Environment and prerequisites
 
 - Python 3.12+ (project inspected with Python 3.13.4).
